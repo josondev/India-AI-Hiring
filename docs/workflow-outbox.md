@@ -29,6 +29,15 @@ Key Vault, private DNS queries, and any usage above free quotas can still incur
 charges. Free amounts expire, and Azure budgets notify but do not hard-stop
 spending, so re-check costs before deployment and before the free period ends.
 
+After confirming the free allowances in the subscription, deploy from the
+repository root with `.\deploy.ps1 -Apply -ConfirmStudentFreeTiers`. The script
+uses the dedicated `India-AI-Hiring` resource group, generates
+application secrets into temporary files that it removes, and stores them in
+Key Vault. It enables the required evaluation hooks and verifies the API health
+endpoint and unauthenticated Ops rejection. The single ACR cloud build may have
+a small one-time task charge; no local Docker installation is needed. The
+script does not create Service Bus resources.
+
 Create a Service Bus queue with duplicate detection enabled and grant the API
 identity **Azure Service Bus Data Sender** and the worker identity **Azure
 Service Bus Data Receiver**. `AzureServiceBusQueue` and
