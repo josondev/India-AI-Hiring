@@ -56,6 +56,10 @@ jobs:
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Deploy SQL, API, Reflex UI, and scheduled jobs
         shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: "1"
+          AZURE_CORE_NO_COLOR: "true"
         run: .\deploy.ps1 -Apply -ConfirmAzureSqlFreeTier -MonthlyCostTargetUsd 10
       - name: Sign out of Azure
         if: always()
