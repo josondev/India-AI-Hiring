@@ -22,10 +22,10 @@ vCore-seconds, 32 GB of data, and 32 GB of locally redundant backup per month.
 database unavailable until the next calendar month and the free tier has no
 SLA. This is a proof-of-concept tier, not a production availability promise.
 The Azure for Students Starter offer is not eligible; verify the active
-subscription's free-tier availability before deployment. ACR Standard and
-Container Apps have separate student/free allowances, which must also be
-confirmed. Application hosting, Key Vault operations, logs, and usage beyond
-other free grants can still incur charges.
+subscription's free-tier availability before deployment. The template uses
+ACR Basic rather than Standard to reduce registry cost; verify the subscription's
+ACR allowance and Container Apps free grants. Application hosting, Key Vault
+operations, logs, and usage beyond other free grants can still incur charges.
 
 SQL connections disable both the driver's pool and SQLAlchemy's `NullPool` so
 closed requests do not leave pooled connections open and prevent the database's
@@ -39,13 +39,16 @@ five-day budget. Monitor Azure SQL's **Free amount remaining** metric. If the
 free limit is exhausted, the database pauses and the app becomes unavailable
 until the monthly reset.
 Container Apps should use consumption-only scaling with zero minimum replicas.
-The Container Apps environment sends platform logs to Log Analytics with a
-0.1-GB/day ingestion cap (at most about 3 GB/month). Microsoft's Azure Monitor
-pricing page lists the first 5 GB/month per billing account as free; this
-depends on other services sharing that account allowance. If the daily cap is
-hit, further ingestion pauses for the day. Operational conversation history
-remains in the database timeline. Key Vault, private DNS queries, ACR build
-tasks, and usage above free quotas can still incur charges. Free amounts
+The Container Apps environment sends platform logs to Log Analytics. The
+workspace daily cap is set to Azure's documented 0.023-GB minimum (about
+0.69 GB/month if reached every day). Microsoft's Azure Monitor pricing page
+lists the first 5 GB/month per billing account as free; this depends on other
+services sharing that account allowance. Above the shared grant, 0.69 GB at
+the current Central India retail ingestion rate of $3.22/GB is about $2.22 per
+month, before any cap overshoot. The daily cap is a safeguard, not a hard
+spend limit, and hitting it pauses log collection. Operational conversation
+history remains in the database timeline. Key Vault, private DNS queries, ACR
+build tasks, and usage above free quotas can still incur charges. Free amounts
 expire, and Azure budgets notify but do not hard-stop spending, so re-check
 costs before deployment and before the free period ends.
 
@@ -66,7 +69,11 @@ create Service Bus resources.
 
 `.github/workflows/ci.yml` runs unit tests and the offline replay, compiles both
 Bicep templates, validates the PowerShell deployment script, and builds both
-container images on pull requests and pushes to `master`. The manual
+container images on pull requests and pushes to `master`. The template uses ACR
+Basic, currently about $0.1666/day (approximately $5/month) in Central India.
+Container Apps consumption includes 180,000 vCPU-seconds, 360,000 GiB-seconds,
+and two million requests monthly per subscription; usage above shared grants
+can be billed. The manual
 `.github/workflows/deploy-azure.yml` job uses OIDC and is protected by the
 GitHub `pilot-production` environment. Configure the environment reviewers
 and repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and
