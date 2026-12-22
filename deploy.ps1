@@ -47,6 +47,7 @@ if ($groupExists -eq "true") {
             $_.type -eq "Microsoft.DBforPostgreSQL/flexibleServers" -or
             (
                 $_.name -notlike "delliverypilot*" -and
+                $_.name -ne "private.postgres.database.azure.com" -and
                 $_.name -notlike "private.postgres.database.azure.com/*"
             )
         }
