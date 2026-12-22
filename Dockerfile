@@ -1,0 +1,21 @@
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir --upgrade pip \
+    && python -m pip install --no-cache-dir -r requirements.txt
+
+COPY address_parser.py api.py chat_security.py credential_protection.py \
+     integrations.py ndr_poller.py outbox.py pii_guard.py rate_limiter.py \
+     reminder_worker.py schema.py tms_client.py web_pages.py workflow.py ./
+
+RUN useradd --create-home --uid 10001 appuser
+USER 10001
+
+EXPOSE 8000
+
+CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

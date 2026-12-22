@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import os
+import hmac
 from typing import Callable
 
-from cryptography.fernet import Fernet, InvalidToken
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field, SecretStr
 
+from chat_security import ChatTokenSigner
+from credential_protection import TmsKeyProtector
 from outbox import OutboxWorker
+from rate_limiter import DatabaseSlidingWindowRateLimiter
 from tms_client import (
     RateLimitWaitTimeout,
     TmsApiError,
@@ -24,6 +28,10 @@ from workflow import (
     WorkflowStore,
     action_completion_message,
 )
+from web_pages import CUSTOMER_CHAT_HTML, OPS_CONSOLE_HTML
+
+
+_ops_basic = HTTPBasic(auto_error=False)
 
 
 class EvalStartRequest(BaseModel):
@@ -46,34 +54,6 @@ class EvalStartResponse(BaseModel):
 
 class EvalMessagesResponse(BaseModel):
     messages: list[EvalMessage]
-
-
-class TmsKeyProtector:
-    """Encrypt tenant keys in PostgreSQL using an app key sourced from Key Vault."""
-
-    def __init__(self, encryption_key: str):
-        try:
-            self._fernet = Fernet(encryption_key.encode("ascii"))
-        except (ValueError, UnicodeEncodeError) as error:
-            raise ValueError("TMS key encryption key is invalid") from error
-
-    @classmethod
-    def from_environment(cls) -> TmsKeyProtector:
-        key = os.environ.get("TMS_KEY_ENCRYPTION_KEY")
-        if not key:
-            raise RuntimeError(
-                "TMS_KEY_ENCRYPTION_KEY must be configured from Azure Key Vault"
-            )
-        return cls(key)
-
-    def encrypt(self, secret: str) -> str:
-        return self._fernet.encrypt(secret.encode("utf-8")).decode("ascii")
-
-    def decrypt(self, ciphertext: str) -> str:
-        try:
-            return self._fernet.decrypt(ciphertext.encode("ascii")).decode("utf-8")
-        except (InvalidToken, UnicodeEncodeError, UnicodeDecodeError) as error:
-            raise RuntimeError("Stored TMS credential cannot be decrypted") from error
 
 
 TmsClientFactory = Callable[[str], TmsClient]
@@ -152,6 +132,28 @@ def _get_tms_key(conversation: ConversationRecord, protector: TmsKeyProtector) -
         ) from error
 
 
+def _ops_user(
+    credentials: HTTPBasicCredentials | None = Depends(_ops_basic),
+) -> str:
+    username = os.environ.get("OPS_USERNAME")
+    password = os.environ.get("OPS_PASSWORD")
+    if not username or not password or len(password) < 24:
+        raise HTTPException(
+            status_code=503,
+            detail="Operations authentication is not configured",
+        )
+    if credentials is None or not (
+        hmac.compare_digest(credentials.username, username)
+        and hmac.compare_digest(credentials.password, password)
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Operations authentication required",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    return username
+
+
 def create_app(
     *,
     eval_enabled: bool | None = None,
@@ -166,7 +168,13 @@ def create_app(
         "TMS_API_BASE_URL", "https://d2fx6o52qv8n2b.cloudfront.net"
     )
     make_tms_client = client_factory or (
-        lambda api_key: TmsClient(tms_base_url, api_key)
+        lambda api_key: TmsClient(
+            tms_base_url,
+            api_key,
+            limiter=DatabaseSlidingWindowRateLimiter(
+                workflow_store.engine, api_key
+            ),
+        )
     )
     make_worker = worker_factory or (
         lambda workflow_db, client: OutboxWorker(workflow_db, client)
@@ -201,9 +209,7 @@ def create_app(
             },
         )
 
-    if not enabled:
-        return app
-    if protector is None:
+    if enabled and protector is None:
         raise RuntimeError("TMS key protector is required when evaluation is enabled")
 
     @app.post(
@@ -293,6 +299,282 @@ def create_app(
             messages=[EvalMessage(text=text) for text in messages]
         )
 
+    def get_chat_signer() -> ChatTokenSigner:
+        try:
+            return ChatTokenSigner.from_environment()
+        except RuntimeError as error:
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "customer_chat_not_configured"},
+            ) from error
+
+    def get_chat_conversation(request: Request) -> tuple[str, ConversationRecord]:
+        authorization = request.headers.get("authorization", "")
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            raise HTTPException(
+                status_code=401,
+                detail={"error": "customer_chat_token_required"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        try:
+            conversation_id = get_chat_signer().verify(token)
+        except ValueError as error:
+            raise HTTPException(
+                status_code=401,
+                detail={"error": "customer_chat_token_invalid_or_expired"},
+            ) from error
+        try:
+            conversation = workflow_store.get_conversation(conversation_id)
+        except KeyError as error:
+            raise HTTPException(
+                status_code=404,
+                detail={"error": "conversation_not_found"},
+            ) from error
+        return conversation_id, conversation
+
+    def process_customer_turn(
+        conversation_id: str, conversation: ConversationRecord, text: str
+    ) -> JSONResponse | EvalMessagesResponse:
+        if protector is None:
+            key = os.environ.get("TMS_KEY_ENCRYPTION_KEY")
+            if not key:
+                raise HTTPException(
+                    status_code=503,
+                    detail={"error": "tms_credential_protection_not_configured"},
+                )
+            active_protector = TmsKeyProtector(key)
+        else:
+            active_protector = protector
+        tms_key = _get_tms_key(conversation, active_protector)
+        client = make_tms_client(tms_key)
+        agent = ConversationAgent(workflow_store, client)
+        try:
+            turn = agent.handle_message(conversation_id, text)
+        except TmsClientError as error:
+            return _tms_error_response(error)
+        if turn.retryable:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": "conversation_changed_retry_message",
+                    "retryable": True,
+                },
+            )
+        messages = list(turn.messages)
+        if turn.action_queued:
+            try:
+                result = make_worker(workflow_store, client).process_next(
+                    conversation_id=conversation_id
+                )
+            except TmsClientError as error:
+                return _tms_error_response(error)
+            if result is None or result.status == "pending":
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "error": "tms_write_retry_scheduled",
+                        "retryable": True,
+                    },
+                    headers={"Retry-After": "2"},
+                )
+            if result.status == "failed":
+                return JSONResponse(
+                    status_code=502,
+                    content={
+                        "error": "tms_write_failed_ops_handoff",
+                        "retryable": False,
+                    },
+                )
+            if result.status == "succeeded" and not turn.opted_out:
+                messages.append(action_completion_message(conversation.language))
+        return EvalMessagesResponse(
+            messages=[EvalMessage(text=message) for message in messages]
+        )
+
+    @app.get("/chat", response_class=HTMLResponse)
+    def customer_chat_page():
+        return HTMLResponse(
+            CUSTOMER_CHAT_HTML,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
+
+    @app.get("/api/customer/conversation")
+    def customer_conversation(request: Request):
+        _, conversation = get_chat_conversation(request)
+        return {
+            "messages": workflow_store.messages(conversation.id),
+            "opted_out": conversation.opted_out,
+        }
+
+    @app.post("/api/customer/messages")
+    def customer_message(request: Request, body: EvalMessageRequest):
+        conversation_id, conversation = get_chat_conversation(request)
+        result = process_customer_turn(conversation_id, conversation, body.text)
+        if isinstance(result, JSONResponse):
+            return result
+        return {"messages": [message.model_dump() for message in result.messages]}
+
+    @app.get("/ops", response_class=HTMLResponse)
+    def ops_console(_username: str = Depends(_ops_user)):
+        return HTMLResponse(
+            OPS_CONSOLE_HTML,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
+
+    @app.get("/ops/metrics")
+    def ops_metrics(_username: str = Depends(_ops_user)):
+        return workflow_store.ops_metrics()
+
+    @app.get("/ops/conversations")
+    def ops_conversations(
+        status: str | None = None,
+        language: str | None = None,
+        reason_code: str | None = None,
+        requires_human: bool | None = None,
+        search: str | None = Query(default=None, max_length=128),
+        limit: int = Query(default=100, ge=1, le=200),
+        _username: str = Depends(_ops_user),
+    ):
+        if status and status not in {
+            "active",
+            "action_pending",
+            "resolved",
+            "opted_out",
+            "closed",
+            "human_required",
+        }:
+            raise HTTPException(status_code=422, detail="Invalid status filter")
+        if language and language not in {"en", "hi", "hinglish", "ta"}:
+            raise HTTPException(status_code=422, detail="Invalid language filter")
+        return {
+            "conversations": workflow_store.list_ops_conversations(
+                status=status,
+                language=language,
+                reason_code=reason_code,
+                requires_human=requires_human,
+                search=search,
+                limit=limit,
+            )
+        }
+
+    @app.get("/ops/conversations/{conversation_id}")
+    def ops_conversation(
+        conversation_id: str, _username: str = Depends(_ops_user)
+    ):
+        try:
+            conversation = workflow_store.get_conversation(conversation_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Conversation not found") from error
+        return {
+            "conversation": {
+                "id": conversation.id,
+                "awb": conversation.awb,
+                "brand": conversation.brand,
+                "reason_code": conversation.reason_code,
+                "language": conversation.language,
+                "city": conversation.city,
+                "status": conversation.status.value,
+                "requires_human": conversation.requires_human,
+                "opted_out": conversation.opted_out,
+                "created_at": conversation.created_at,
+            },
+            "messages": workflow_store.messages(conversation_id),
+            "timeline": workflow_store.timeline(conversation_id),
+        }
+
+    @app.post("/ops/conversations/{conversation_id}/takeover")
+    def ops_takeover(conversation_id: str, _username: str = Depends(_ops_user)):
+        try:
+            conversation = workflow_store.take_over_conversation(conversation_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Conversation not found") from error
+        return {
+            "conversation_id": conversation.id,
+            "status": conversation.status.value,
+            "requires_human": conversation.requires_human,
+        }
+
+    @app.post("/ops/conversations/{conversation_id}/messages")
+    def ops_message(
+        conversation_id: str,
+        body: EvalMessageRequest,
+        _username: str = Depends(_ops_user),
+    ):
+        try:
+            workflow_store.add_ops_message(conversation_id, body.text)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Conversation not found") from error
+        except PermissionError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return {"status": "message_recorded"}
+
+    @app.post("/ops/conversations/{conversation_id}/customer-link")
+    def ops_customer_link(
+        conversation_id: str,
+        _username: str = Depends(_ops_user),
+    ):
+        base_url = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
+        if not base_url.startswith(("https://", "http://")):
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "public_base_url_not_configured"},
+            )
+        try:
+            signer = get_chat_signer()
+            conversation = workflow_store.get_conversation(conversation_id)
+            if conversation.opted_out:
+                raise PermissionError("customer opted out")
+            token = signer.issue(conversation_id)
+            workflow_store.record_chat_link_issued(conversation_id)
+        except RuntimeError as error:
+            raise HTTPException(
+                status_code=503, detail={"error": "customer_chat_not_configured"}
+            ) from error
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Conversation not found") from error
+        except PermissionError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return {
+            "url": f"{base_url}/chat#{token}",
+            "expires_in_seconds": 7 * 24 * 60 * 60,
+        }
+
+    @app.post("/internal/reminders/run")
+    def run_reminders(request: Request):
+        expected = os.environ.get("REMINDER_WORKER_TOKEN")
+        authorization = request.headers.get("authorization", "")
+        scheme, _, supplied = authorization.partition(" ")
+        if not expected or len(expected) < 32:
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "reminder_worker_not_configured"},
+            )
+        if (
+            scheme.lower() != "bearer"
+            or not supplied
+            or not hmac.compare_digest(supplied, expected)
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail={"error": "reminder_worker_auth_required"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        sent = workflow_store.send_due_reminders()
+        return {"reminders_queued": sent}
+
+    if not enabled:
+        eval_paths = {
+            "/api/eval/conversations",
+            "/api/eval/conversations/{conversation_id}/messages",
+        }
+        app.router.routes = [
+            route
+            for route in app.router.routes
+            if getattr(route, "path", None) not in eval_paths
+        ]
     return app
 
 

@@ -1,7 +1,10 @@
+import os
 import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
@@ -76,6 +79,16 @@ class FakeTmsClient:
 
 class EvalApiTests(unittest.TestCase):
     def setUp(self):
+        self.environment = patch.dict(
+            os.environ,
+            {
+                "OPS_USERNAME": "pilot-ops",
+                "OPS_PASSWORD": "test-ops-password-with-at-least-32-chars",
+                "CHAT_LINK_SIGNING_KEY": "test-chat-signing-key-with-at-least-32-chars",
+                "PUBLIC_BASE_URL": "https://pilot.example.test",
+            },
+        )
+        self.environment.start()
         self.store = WorkflowStore("sqlite://")
         self.client_factory_calls = []
         self.tms = FakeTmsClient()
@@ -98,6 +111,7 @@ class EvalApiTests(unittest.TestCase):
 
     def tearDown(self):
         self.store.close()
+        self.environment.stop()
 
     def start_conversation(self, awb="REATTEMPT-AWB"):
         response = self.client.post(
@@ -202,6 +216,81 @@ class EvalApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertNotIn(secret, response.text)
 
+    def test_customer_link_keeps_token_in_fragment_and_chat_uses_bearer_auth(self):
+        started = self.start_conversation()
+        conversation_id = started["conversation_id"]
+        credentials = ("pilot-ops", "test-ops-password-with-at-least-32-chars")
+
+        link_response = self.client.post(
+            f"/ops/conversations/{conversation_id}/customer-link",
+            auth=credentials,
+        )
+
+        self.assertEqual(link_response.status_code, 200, link_response.text)
+        url = link_response.json()["url"]
+        self.assertTrue(url.startswith("https://pilot.example.test/chat#"))
+        parsed_url = urlsplit(url)
+        self.assertEqual(parsed_url.path, "/chat")
+        token = parsed_url.fragment
+
+        chat = self.client.get(
+            "/api/customer/conversation",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(chat.status_code, 200, chat.text)
+        self.assertEqual(chat.json()["messages"][0]["direction"], "agent")
+
+        invalid = self.client.get(
+            "/api/customer/conversation",
+            headers={"Authorization": "Bearer invalid"},
+        )
+        self.assertEqual(invalid.status_code, 401)
+
+    def test_ops_routes_require_auth_and_support_takeover_and_customer_reply(self):
+        started = self.start_conversation()
+        conversation_id = started["conversation_id"]
+
+        unauthorized = self.client.get("/ops/metrics")
+        self.assertEqual(unauthorized.status_code, 401)
+        authorized = self.client.get(
+            "/ops/metrics",
+            auth=("pilot-ops", "test-ops-password-with-at-least-32-chars"),
+        )
+        self.assertEqual(authorized.status_code, 200)
+        self.assertIsNone(authorized.json()["contacted"])
+        self.assertIsNone(authorized.json()["rescued"])
+
+        takeover = self.client.post(
+            f"/ops/conversations/{conversation_id}/takeover",
+            auth=("pilot-ops", "test-ops-password-with-at-least-32-chars"),
+        )
+        self.assertEqual(takeover.status_code, 200, takeover.text)
+        self.assertTrue(takeover.json()["requires_human"])
+        sent = self.client.post(
+            f"/ops/conversations/{conversation_id}/messages",
+            auth=("pilot-ops", "test-ops-password-with-at-least-32-chars"),
+            json={"text": "An operations agent is reviewing your delivery."},
+        )
+        self.assertEqual(sent.status_code, 200, sent.text)
+
+        listed = self.client.get(
+            "/ops/conversations?requires_human=true&limit=10",
+            auth=("pilot-ops", "test-ops-password-with-at-least-32-chars"),
+        )
+        self.assertEqual(len(listed.json()["conversations"]), 1)
+
+        link_response = self.client.post(
+            f"/ops/conversations/{conversation_id}/customer-link",
+            auth=("pilot-ops", "test-ops-password-with-at-least-32-chars"),
+        )
+        token = link_response.json()["url"].split("#", 1)[1]
+        customer_view = self.client.get(
+            "/api/customer/conversation",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(customer_view.status_code, 200)
+        self.assertEqual(customer_view.json()["messages"][-1]["direction"], "ops")
+
     def test_stop_waits_for_tms_opt_out_write_and_sends_one_ack(self):
         started = self.start_conversation()
 
@@ -214,6 +303,20 @@ class EvalApiTests(unittest.TestCase):
         self.assertEqual(repeated.status_code, 200)
         self.assertEqual(repeated.json()["messages"], [])
         self.assertEqual([call[0] for call in self.tms.calls], ["opt_out"])
+
+    def test_stop_retry_completes_an_opt_out_write_after_transient_failure(self):
+        self.tms.fail_writes = 1
+        started = self.start_conversation()
+
+        first = self.send(started["conversation_id"], "STOP")
+        retried = self.send(started["conversation_id"], "STOP")
+
+        self.assertEqual(first.status_code, 503)
+        self.assertTrue(first.json()["retryable"])
+        self.assertEqual(retried.status_code, 200, retried.text)
+        self.assertEqual(retried.json()["messages"], [])
+        self.assertEqual([call[0] for call in self.tms.calls], ["opt_out", "opt_out"])
+        self.assertEqual(self.tms.calls[0][1][-1], self.tms.calls[1][1][-1])
 
     def test_rate_limited_write_returns_retryable_status_not_success(self):
         self.tms.fail_writes = 1

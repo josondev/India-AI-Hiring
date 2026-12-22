@@ -31,8 +31,23 @@ than reporting a successful update. A retried message can resume a persisted
 pending action using its original idempotency key.
 
 These are evaluation routes, not customer-facing signed chat routes. Do not
-expose them as a public customer channel. Operations authentication and the
-customer channel are separate remaining delivery work.
+expose them as a public customer channel. They are disabled unless
+`ENABLE_EVAL_ENDPOINTS=true`.
+
+The customer web chat is served at `/chat`; the signed token is supplied as a
+bearer token and is not placed in the URL path or query string. Ops routes are
+available under `/ops/*` and require `OPS_USERNAME` and a strong
+`OPS_PASSWORD`. The Ops console can create signed links, but an operator must
+manually send the link to the customer; no WhatsApp/SMS provider is connected.
+The reminder worker records one reminder in the chat store but does not deliver
+it to an external channel.
+
+`python ndr_poller.py` is the current NDR ingestion worker. It polls the newest
+open NDR page and one rotating historical page per run. Schedule it separately
+from the API (for example as an Azure Container Apps Job), with the same
+PostgreSQL database, tenant TMS key, and encryption key. The database-backed
+rate limiter coordinates its TMS requests with API traffic using a 28
+requests-per-minute budget.
 
 ## Offline corpus replay
 

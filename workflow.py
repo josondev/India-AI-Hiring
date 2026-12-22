@@ -75,6 +75,7 @@ _SLOT_PATTERNS = (
 )
 _DATE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{4})(?!\d)")
 _CONFIRMATION_ACTIONS = {"reattempt", "address", "prepaid", "rto"}
+_REMINDER_DELAY_BUSINESS_MINUTES = 30
 
 
 class ConversationStatus(str, Enum):
@@ -114,6 +115,9 @@ class ConversationRecord:
     action_sequence: int
     version: int
     tms_key_ciphertext: str | None = field(repr=False)
+    created_at: datetime
+    reminder_due_at: datetime | None
+    reminder_sent_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -145,6 +149,35 @@ class ConversationTurnConflict(RuntimeError):
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def add_business_minutes(value: datetime, minutes: int) -> datetime:
+    if minutes < 0:
+        raise ValueError("minutes cannot be negative")
+    local = _as_utc(value).astimezone(IST)
+    remaining = float(minutes)
+    while remaining:
+        if local.hour < 8:
+            local = local.replace(hour=8, minute=0, second=0, microsecond=0)
+        elif local.hour >= 21:
+            local = (local + timedelta(days=1)).replace(
+                hour=8, minute=0, second=0, microsecond=0
+            )
+        close = local.replace(hour=21, minute=0, second=0, microsecond=0)
+        available = (close - local).total_seconds() / 60
+        if remaining <= available:
+            local += timedelta(minutes=remaining)
+            remaining = 0
+        else:
+            remaining -= available
+            local = (local + timedelta(days=1)).replace(
+                hour=8, minute=0, second=0, microsecond=0
+            )
+    return local.astimezone(UTC)
 
 
 def _jsonable(value: Any) -> Any:
@@ -194,6 +227,7 @@ def _templates(language: str) -> Mapping[str, str]:
             "redirect": "I can help with this delivery. Would you like to reschedule it, correct the address, switch to prepaid, or return it?",
             "stop": "You are opted out and won't receive further delivery messages. If an update was already being sent, our operations team will review it.",
             "pending": "Your confirmed request is being sent to the delivery system. I'll only confirm once it succeeds.",
+            "reminder": "A quick reminder about your {brand} delivery. Reply here if you'd still like help with the delivery.",
             "not_found": "I couldn't find that conversation. Please check the link or contact operations.",
         },
         "hinglish": {
@@ -218,6 +252,7 @@ def _templates(language: str) -> Mapping[str, str]:
             "redirect": "Main delivery mein help kar sakta hoon. Reschedule, address correct, prepaid, ya return—kya chahiye?",
             "stop": "Aap opt out ho gaye hain; aage delivery messages nahi bhejenge. Koi update already send ho raha ho to Ops team review karegi.",
             "pending": "Aapka confirmed request delivery system ko bhej rahe hain. Success hone par hi confirm karenge.",
+            "reminder": "Aapke {brand} delivery ke baare mein ek reminder. Madad chahiye to yahin reply karein.",
             "not_found": "Yeh conversation nahi mili. Link check karein ya Ops team se contact karein.",
         },
         "hi": {
@@ -242,6 +277,7 @@ def _templates(language: str) -> Mapping[str, str]:
             "redirect": "मैं डिलीवरी में मदद कर सकता हूँ। समय बदलना, पता सुधारना, प्रीपेड या वापसी—क्या चाहिए?",
             "stop": "आपने opt out कर दिया है; आगे डिलीवरी संदेश नहीं भेजेंगे। कोई अपडेट पहले से भेजा जा रहा हो तो Ops टीम समीक्षा करेगी।",
             "pending": "आपका अनुरोध डिलीवरी सिस्टम को भेजा जा रहा है। सफल होने पर ही पुष्टि करेंगे।",
+            "reminder": "आपके {brand} ऑर्डर की डिलीवरी के लिए एक याद दिलाना। मदद चाहिए तो यहीं जवाब दें।",
             "not_found": "यह बातचीत नहीं मिली। लिंक जाँचें या Ops टीम से संपर्क करें।",
         },
         "ta": {
@@ -266,6 +302,7 @@ def _templates(language: str) -> Mapping[str, str]:
             "redirect": "இந்த விநியோகத்தில் உதவ முடியும். நேரம் மாற்றம், முகவரி திருத்தம், முன்பணம் அல்லது திருப்பி அனுப்புதல்—எது வேண்டும்?",
             "stop": "நீங்கள் விலகியுள்ளீர்கள்; இனி விநியோகச் செய்திகள் அனுப்பமாட்டோம். ஏற்கனவே அனுப்பப்படும் புதுப்பிப்பு இருந்தால் Ops குழு கவனிக்கும்.",
             "pending": "உங்கள் உறுதிப்படுத்திய கோரிக்கையை விநியோக அமைப்புக்கு அனுப்புகிறோம். வெற்றியடைந்த பிறகே உறுதி செய்வோம்.",
+            "reminder": "உங்கள் {brand} டெலிவரி குறித்து நினைவூட்டல். உதவி தேவைப்பட்டால் இங்கே பதிலளிக்கவும்.",
             "not_found": "இந்த உரையாடலைக் கண்டுபிடிக்க முடியவில்லை. இணைப்பைச் சரிபார்க்கவும் அல்லது Ops குழுவைத் தொடர்பு கொள்ளவும்.",
         },
     }[_language(language)]
@@ -370,6 +407,8 @@ class WorkflowStore:
             Column("action_sequence", Integer, nullable=False, default=0),
             Column("version", Integer, nullable=False, default=0),
             Column("tms_key_ciphertext", Text),
+            Column("reminder_due_at", DateTime(timezone=True)),
+            Column("reminder_sent_at", DateTime(timezone=True)),
             Column("created_at", DateTime(timezone=True), nullable=False),
             Column("updated_at", DateTime(timezone=True), nullable=False),
         )
@@ -426,6 +465,13 @@ class WorkflowStore:
             Column("created_at", DateTime(timezone=True), nullable=False),
             Column("updated_at", DateTime(timezone=True), nullable=False),
         )
+        self._integration_state = Table(
+            "integration_state",
+            self._metadata,
+            Column("key", String(64), primary_key=True),
+            Column("value", Integer, nullable=False),
+            Column("updated_at", DateTime(timezone=True), nullable=False),
+        )
         Index(
             "ix_tms_outbox_ready",
             self._outbox.c.status,
@@ -440,12 +486,21 @@ class WorkflowStore:
                 cursor.close()
         self._metadata.create_all(self.engine)
         conversation_columns = {
-            column["name"] for column in inspect(self.engine).get_columns("conversations")
+            column["name"]
+            for column in inspect(self.engine).get_columns("conversations")
         }
-        if "tms_key_ciphertext" not in conversation_columns:
+        timestamp_type = DateTime(timezone=True).compile(dialect=self.engine.dialect)
+        migrations = {
+            "tms_key_ciphertext": "TEXT",
+            "reminder_due_at": str(timestamp_type),
+            "reminder_sent_at": str(timestamp_type),
+        }
+        for column_name, column_type in migrations.items():
+            if column_name in conversation_columns:
+                continue
             with self.engine.begin() as connection:
                 connection.exec_driver_sql(
-                    "ALTER TABLE conversations ADD COLUMN tms_key_ciphertext TEXT"
+                    f"ALTER TABLE conversations ADD COLUMN {column_name} {column_type}"
                 )
 
     def close(self) -> None:
@@ -482,6 +537,10 @@ class WorkflowStore:
             "action_sequence": 0,
             "version": 0,
             "tms_key_ciphertext": tms_key_ciphertext,
+            "reminder_due_at": add_business_minutes(
+                now, _REMINDER_DELAY_BUSINESS_MINUTES
+            ),
+            "reminder_sent_at": None,
             "created_at": now,
             "updated_at": now,
         }
@@ -546,6 +605,9 @@ class WorkflowStore:
             action_sequence=int(row["action_sequence"]),
             version=int(row["version"]),
             tms_key_ciphertext=row["tms_key_ciphertext"],
+            created_at=row["created_at"],
+            reminder_due_at=row["reminder_due_at"],
+            reminder_sent_at=row["reminder_sent_at"],
         )
 
     def get_conversation(self, conversation_id: str) -> ConversationRecord:
@@ -655,7 +717,7 @@ class WorkflowStore:
 
     def record_opt_out(
         self, conversation_id: str, customer_text: str, acknowledgement: str
-    ) -> tuple[bool, bool]:
+    ) -> tuple[bool, bool, bool]:
         now = _utcnow()
         with self.engine.begin() as connection:
             row = connection.execute(
@@ -666,7 +728,18 @@ class WorkflowStore:
             if not row:
                 raise KeyError("conversation not found")
             if row["opted_out"]:
-                return False, bool(row["requires_human"])
+                pending_opt_out = connection.execute(
+                    select(self._outbox.c.id).where(
+                        self._outbox.c.conversation_id == conversation_id,
+                        self._outbox.c.action_type == "opt_out",
+                        self._outbox.c.status.in_(("pending", "in_flight")),
+                    ).limit(1)
+                ).first()
+                return (
+                    False,
+                    bool(row["requires_human"]),
+                    pending_opt_out is not None,
+                )
             connection.execute(
                 insert(self._messages).values(
                     id=str(uuid.uuid4()),
@@ -763,7 +836,7 @@ class WorkflowStore:
                     updated_at=now,
                 )
             )
-        return True, requires_human
+        return True, requires_human, False
 
     def _insert_outbox(
         self,
@@ -842,6 +915,324 @@ class WorkflowStore:
             }
             for row in rows
         ]
+
+    def list_ops_conversations(
+        self,
+        *,
+        status: str | None = None,
+        language: str | None = None,
+        reason_code: str | None = None,
+        requires_human: bool | None = None,
+        search: str | None = None,
+        limit: int = 100,
+    ) -> list[Mapping[str, Any]]:
+        if not 1 <= limit <= 200:
+            raise ValueError("limit must be between 1 and 200")
+        statement = select(
+            self._conversations.c.id,
+            self._conversations.c.awb,
+            self._conversations.c.brand,
+            self._conversations.c.reason_code,
+            self._conversations.c.language,
+            self._conversations.c.city,
+            self._conversations.c.status,
+            self._conversations.c.requires_human,
+            self._conversations.c.opted_out,
+            self._conversations.c.created_at,
+            self._conversations.c.updated_at,
+        )
+        if status:
+            statement = statement.where(self._conversations.c.status == status)
+        if language:
+            statement = statement.where(self._conversations.c.language == language)
+        if reason_code:
+            statement = statement.where(
+                self._conversations.c.reason_code == reason_code
+            )
+        if requires_human is not None:
+            statement = statement.where(
+                self._conversations.c.requires_human == requires_human
+            )
+        if search:
+            needle = f"%{search.strip()}%"
+            statement = statement.where(
+                self._conversations.c.awb.ilike(needle)
+                | self._conversations.c.brand.ilike(needle)
+            )
+        statement = statement.order_by(
+            self._conversations.c.created_at.desc()
+        ).limit(limit)
+        with self.engine.connect() as connection:
+            rows = connection.execute(statement).mappings().all()
+        return [
+            {
+                **dict(row),
+                "status": row["status"],
+                "requires_human": bool(row["requires_human"]),
+                "opted_out": bool(row["opted_out"]),
+            }
+            for row in rows
+        ]
+
+    def record_chat_link_issued(self, conversation_id: str) -> None:
+        now = _utcnow()
+        with self.engine.begin() as connection:
+            row = connection.execute(
+                select(self._conversations.c.opted_out).where(
+                    self._conversations.c.id == conversation_id
+                )
+            ).first()
+            if not row:
+                raise KeyError("conversation not found")
+            if row._mapping["opted_out"]:
+                raise PermissionError("customer opted out")
+            self._add_timeline(
+                connection,
+                conversation_id,
+                "customer_chat_link_issued",
+                {},
+                now,
+            )
+
+    def take_over_conversation(self, conversation_id: str) -> ConversationRecord:
+        now = _utcnow()
+        with self.engine.begin() as connection:
+            row = connection.execute(
+                select(self._conversations)
+                .where(self._conversations.c.id == conversation_id)
+                .with_for_update()
+            ).mappings().first()
+            if not row:
+                raise KeyError("conversation not found")
+            status = (
+                ConversationStatus.OPTED_OUT.value
+                if row["opted_out"]
+                else ConversationStatus.HUMAN_REQUIRED.value
+            )
+            connection.execute(
+                update(self._conversations)
+                .where(self._conversations.c.id == conversation_id)
+                .values(
+                    requires_human=True,
+                    status=status,
+                    updated_at=now,
+                    version=int(row["version"]) + 1,
+                )
+            )
+            self._add_timeline(
+                connection,
+                conversation_id,
+                "ops_takeover_started",
+                {},
+                now,
+            )
+        return self.get_conversation(conversation_id)
+
+    def add_ops_message(self, conversation_id: str, text: str) -> None:
+        if not text.strip():
+            raise ValueError("ops message cannot be empty")
+        now = _utcnow()
+        with self.engine.begin() as connection:
+            row = connection.execute(
+                select(self._conversations)
+                .where(self._conversations.c.id == conversation_id)
+                .with_for_update()
+            ).mappings().first()
+            if not row:
+                raise KeyError("conversation not found")
+            if row["opted_out"]:
+                raise PermissionError("customer opted out")
+            if not row["requires_human"]:
+                raise RuntimeError("operator must take over before replying")
+            connection.execute(
+                insert(self._messages).values(
+                    id=str(uuid.uuid4()),
+                    conversation_id=conversation_id,
+                    direction="ops",
+                    text=text,
+                    created_at=now,
+                )
+            )
+            self._add_timeline(
+                connection,
+                conversation_id,
+                "ops_message_sent",
+                {},
+                now,
+            )
+            connection.execute(
+                update(self._conversations)
+                .where(self._conversations.c.id == conversation_id)
+                .values(updated_at=now, version=int(row["version"]) + 1)
+            )
+
+    def send_due_reminders(self, *, now: datetime | None = None, limit: int = 100) -> int:
+        if not 1 <= limit <= 500:
+            raise ValueError("limit must be between 1 and 500")
+        current = _as_utc(now or _utcnow())
+        local_now = current.astimezone(IST)
+        if not 8 <= local_now.hour < 21:
+            return 0
+        sent = 0
+        with self.engine.begin() as connection:
+            candidates = connection.execute(
+                select(self._conversations)
+                .where(
+                    self._conversations.c.status == ConversationStatus.ACTIVE.value,
+                    self._conversations.c.opted_out.is_(False),
+                    self._conversations.c.reminder_sent_at.is_(None),
+                    self._conversations.c.reminder_due_at.is_not(None),
+                    self._conversations.c.reminder_due_at <= current,
+                )
+                .order_by(self._conversations.c.reminder_due_at)
+                .limit(limit)
+                .with_for_update(skip_locked=True)
+            ).mappings().all()
+            for row in candidates:
+                has_customer_reply = connection.execute(
+                    select(self._messages.c.id)
+                    .where(
+                        self._messages.c.conversation_id == row["id"],
+                        self._messages.c.direction == "customer",
+                    )
+                    .limit(1)
+                ).first()
+                if has_customer_reply:
+                    continue
+                claimed = connection.execute(
+                    update(self._conversations)
+                    .where(
+                        self._conversations.c.id == row["id"],
+                        self._conversations.c.reminder_sent_at.is_(None),
+                        self._conversations.c.opted_out.is_(False),
+                    )
+                    .values(
+                        reminder_sent_at=current,
+                        updated_at=current,
+                        version=int(row["version"]) + 1,
+                    )
+                )
+                if claimed.rowcount != 1:
+                    continue
+                message = _templates(row["language"])["reminder"].format(
+                    brand=row["brand"]
+                )
+                connection.execute(
+                    insert(self._messages).values(
+                        id=str(uuid.uuid4()),
+                        conversation_id=row["id"],
+                        direction="agent",
+                        text=message,
+                        created_at=current,
+                    )
+                )
+                self._add_timeline(
+                    connection,
+                    row["id"],
+                    "customer_reminder_sent",
+                    {"business_delay_minutes": _REMINDER_DELAY_BUSINESS_MINUTES},
+                    current,
+                )
+                sent += 1
+        return sent
+
+    def ops_metrics(self) -> Mapping[str, Any]:
+        with self.engine.connect() as connection:
+            conversations = connection.execute(
+                select(
+                    self._conversations.c.id,
+                    self._conversations.c.status,
+                    self._conversations.c.requires_human,
+                    self._conversations.c.created_at,
+                )
+            ).mappings().all()
+            events = connection.execute(
+                select(
+                    self._timeline.c.conversation_id,
+                    self._timeline.c.event,
+                    self._timeline.c.created_at,
+                ).where(
+                    self._timeline.c.event.in_(
+                        (
+                            "customer_chat_link_issued",
+                            "tms_write_succeeded",
+                        )
+                    )
+                )
+            ).mappings().all()
+            customer_replies = connection.execute(
+                select(self._messages.c.conversation_id)
+                .where(self._messages.c.direction == "customer")
+                .distinct()
+            ).scalars().all()
+
+        link_ids = {
+            row["conversation_id"]
+            for row in events
+            if row["event"] == "customer_chat_link_issued"
+        }
+        successful_writes: dict[str, datetime] = {}
+        for row in events:
+            if row["event"] == "tms_write_succeeded":
+                created_at = _as_utc(row["created_at"])
+                previous = successful_writes.get(row["conversation_id"])
+                if previous is None or created_at < previous:
+                    successful_writes[row["conversation_id"]] = created_at
+        started = {
+            row["id"]: _as_utc(row["created_at"]) for row in conversations
+        }
+        resolution_minutes = [
+            (finished - started[conversation_id]).total_seconds() / 60
+            for conversation_id, finished in successful_writes.items()
+            if conversation_id in started and finished >= started[conversation_id]
+        ]
+        from statistics import median
+
+        return {
+            "total_conversations": len(conversations),
+            "contacted": None,
+            "contacted_note": "No outbound messaging provider is configured; issued chat links are not confirmed deliveries.",
+            "chat_links_issued": len(link_ids),
+            "customer_replied": len(set(customer_replies)),
+            "resolved": sum(
+                row["status"] == ConversationStatus.RESOLVED.value
+                for row in conversations
+            ),
+            "rescued": None,
+            "rescued_note": "Final delivered/RTO shipment outcomes are not yet ingested.",
+            "human_takeover": sum(bool(row["requires_human"]) for row in conversations),
+            "median_minutes_to_tms_write": (
+                median(resolution_minutes) if resolution_minutes else None
+            ),
+        }
+
+    def get_ndr_backfill_page(self) -> int:
+        with self.engine.connect() as connection:
+            page = connection.execute(
+                select(self._integration_state.c.value).where(
+                    self._integration_state.c.key == "open_ndr_backfill_page"
+                )
+            ).scalar_one_or_none()
+        return int(page) if page else 2
+
+    def set_ndr_backfill_page(self, page: int) -> None:
+        if page < 2:
+            raise ValueError("backfill page must be at least 2")
+        now = _utcnow()
+        with self.engine.begin() as connection:
+            updated = connection.execute(
+                update(self._integration_state)
+                .where(self._integration_state.c.key == "open_ndr_backfill_page")
+                .values(value=page, updated_at=now)
+            )
+            if updated.rowcount == 0:
+                connection.execute(
+                    insert(self._integration_state).values(
+                        key="open_ndr_backfill_page",
+                        value=page,
+                        updated_at=now,
+                    )
+                )
 
     def pending_outbox_count(self, conversation_id: str | None = None) -> int:
         from sqlalchemy import func
@@ -1173,13 +1564,13 @@ class ConversationAgent:
         template = _templates(conversation.language)
 
         if _is_stop(text):
-            handled, escalated = self.store.record_opt_out(
+            handled, escalated, retry_pending = self.store.record_opt_out(
                 conversation_id, text, template["stop"]
             )
             return AgentTurn(
                 conversation_id=conversation_id,
                 messages=(template["stop"],) if handled else (),
-                action_queued=handled,
+                action_queued=handled or retry_pending,
                 opted_out=True,
                 handed_off=escalated,
             )

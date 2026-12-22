@@ -32,9 +32,31 @@ timeouts to remain within the application's bounded request policy. The
 Service Bus consumer defaults to one message at a time so an unrenewed lock is
 not held while processing a batch.
 
-The in-process TMS limiter is not sufficient with multiple replicas. Replace it
-with the database-backed shared limiter before scaling API/worker replicas;
-until then run a single TMS-calling worker replica.
+Every API and polling-worker TMS client uses a database-backed sliding-window
+limiter, keyed by a one-way hash of the tenant API key. It allows 28 calls per
+60 seconds, leaving headroom below the sandbox's 30-call ceiling. The limiter
+serializes budget checks in PostgreSQL (or SQLite locally), and a caller that
+cannot acquire a slot within the bounded wait receives a retryable error.
+
+## NDR polling and customer chat
+
+Run `python ndr_poller.py` on a schedule with `DATABASE_URL`, `TMS_API_KEY`,
+and `TMS_KEY_ENCRYPTION_KEY` configured. Each run reads the newest open-NDR
+page and one rotating historical page, then deduplicates by NDR ID in the
+workflow store before starting a conversation. This is bounded polling, not a
+full history scan. TMS webhook registration is supported by the client, but a
+webhook receiver is not yet implemented; polling is the current ingestion path.
+
+The customer chat is a signed-link web page. The Ops console can create a
+seven-day link, but an operator must currently send it to the customer through
+an external channel. The scheduled reminder worker adds one reminder to the
+conversation timeline/store; it does not send a WhatsApp, SMS, or push message.
+Do not count link creation or a stored reminder as customer contact.
+
+`/ops/*` uses separately configured HTTP Basic credentials and fails closed if
+they are missing. Use HTTPS at the ingress and keep those credentials in Key
+Vault. The public `/chat` page only exposes a conversation after validating its
+signed bearer token.
 
 ## Safety and scope
 
@@ -44,7 +66,7 @@ address values are stored in the database/outbox. Restrict database access,
 use Azure PostgreSQL encryption at rest, keep diagnostic query logging from
 capturing bind values, and never log raw message text or outbox payloads.
 
-`STOP` is committed before an opt-out write is queued. Pending delivery actions
+``STOP` is committed before an opt-out write is queued. Pending delivery actions
 are canceled. If an action is already in flight, the timeline records the race
 and requires Ops to cancel manually; the system does not claim it can retract a
 request already sent to the TMS.

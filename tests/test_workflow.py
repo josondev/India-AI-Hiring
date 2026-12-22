@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
@@ -13,6 +13,7 @@ from workflow import (
     ConversationStatus,
     ConversationTurnConflict,
     WorkflowStore,
+    add_business_minutes,
 )
 
 
@@ -95,6 +96,48 @@ class WorkflowTests(unittest.TestCase):
             self.store.timeline(first.conversation_id)[0]["event"],
             "ndr_received",
         )
+
+    def test_reminder_deadline_pauses_outside_ist_business_hours(self):
+        evening = datetime(2026, 12, 22, 20, 45, tzinfo=IST)
+        morning = datetime(2026, 12, 22, 7, 30, tzinfo=IST)
+
+        self.assertEqual(
+            add_business_minutes(evening, 30),
+            datetime(2026, 12, 23, 8, 15, tzinfo=IST).astimezone(timezone.utc),
+        )
+        self.assertEqual(
+            add_business_minutes(morning, 30),
+            datetime(2026, 12, 22, 8, 30, tzinfo=IST).astimezone(timezone.utc),
+        )
+
+    def test_only_one_reminder_is_queued_for_silent_active_conversation(self):
+        started = self.agent.start(make_ndr(awb="REMINDER-AWB"))
+        due = datetime(2026, 12, 22, 4, 0, tzinfo=timezone.utc)
+        with self.store.engine.begin() as connection:
+            connection.execute(
+                self.store._conversations.update()
+                .where(self.store._conversations.c.id == started.conversation_id)
+                .values(reminder_due_at=due)
+            )
+
+        self.assertEqual(
+            self.store.send_due_reminders(
+                now=due + timedelta(minutes=1)
+            ),
+            1,
+        )
+        self.assertEqual(
+            self.store.send_due_reminders(
+                now=due + timedelta(minutes=2)
+            ),
+            0,
+        )
+        reminder_events = [
+            item["event"]
+            for item in self.store.timeline(started.conversation_id)
+            if item["event"] == "customer_reminder_sent"
+        ]
+        self.assertEqual(reminder_events, ["customer_reminder_sent"])
 
     def test_reattempt_requires_explicit_confirmation_before_write(self):
         started = self.agent.start(make_ndr())

@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+__pycache__
+*.py[cod]
+*.sqlite3
+*.jsonl
+client_brief.md
+kickoff_transcript.md
+README.md
+diagram.txt
+docs
+tests
+infra
+deploy.ps1
