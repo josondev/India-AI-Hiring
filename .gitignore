@@ -4,7 +4,6 @@
 /kickoff_transcript.md
 /ndr_events.jsonl
 /sample_conversations.jsonl
-/diagram.txt
 
 # Local configuration and generated files.
 .env

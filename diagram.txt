@@ -1,0 +1,9 @@
+TMS webhook ─┐
+             ├─> FastAPI API ─> durable PostgreSQL inbox/jobs
+TMS poller ──┘                       │
+                                     ├─> conversation state machine
+Customer web chat ────────────────── ┤       ├─> safe intent extraction
+                                     │       ├─> pincode/date validation
+Ops console <─────────────────────── ┤       └─> customer confirmation
+                                     │
+                                     └─> TMS write outbox ─> TMS API
