@@ -20,7 +20,7 @@ class ActionWriter(Protocol):
 
 @dataclass(frozen=True)
 class ServiceBusMessage:
-    """Only an outbox ID crosses the queue; action payload stays in PostgreSQL."""
+    """Only an outbox ID crosses the queue; action payload stays in Azure SQL."""
 
     outbox_id: str
 

@@ -1,5 +1,5 @@
 TMS webhook ─┐
-             ├─> FastAPI API ─> durable PostgreSQL inbox/jobs
+             ├─> FastAPI API ─> Azure SQL Database (free-tier pilot)
 TMS poller ──┘                       │
                                      ├─> conversation state machine
 Customer web chat ────────────────── ┤       ├─> safe intent extraction
@@ -7,3 +7,5 @@ Customer web chat ────────────────── ┤    
 Ops console <─────────────────────── ┤       └─> customer confirmation
                                      │
                                      └─> TMS write outbox ─> TMS API
+
+Azure Container Apps ─> 30-minute poller/reminder jobs (8 AM-9 PM IST DB access)

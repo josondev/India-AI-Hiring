@@ -4,7 +4,7 @@ param(
     [string]$Location = "centralindia",
     [double]$MonthlyCeilingUsd = 10,
     [switch]$Apply,
-    [switch]$ConfirmStudentFreeTiers
+    [switch]$ConfirmAzureSqlFreeTier
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,8 +12,8 @@ $ErrorActionPreference = "Stop"
 if (-not $Apply) {
     throw "No resources were created. Re-run with -Apply after reviewing the deployment."
 }
-if (-not $ConfirmStudentFreeTiers) {
-    throw "Confirm the PostgreSQL and ACR free allowances in Azure before applying."
+if (-not $ConfirmAzureSqlFreeTier) {
+    throw "Confirm Azure SQL free-tier eligibility and the ACR allowance before applying."
 }
 if ($MonthlyCeilingUsd -gt 10 -or $MonthlyCeilingUsd -le 0) {
     throw "This cost-optimized deployment is approved only for a positive ceiling up to USD 10/month."
@@ -29,6 +29,14 @@ if ($LASTEXITCODE -ne 0) {
     throw "Could not check the target resource group."
 }
 if ($groupExists -eq "true") {
+    $groupState = (& az group show `
+        --name $ResourceGroupName `
+        --query "properties.provisioningState" `
+        --output tsv `
+        --only-show-errors).Trim()
+    if ($LASTEXITCODE -ne 0 -or $groupState -eq "Deleting") {
+        throw "The pilot resource group is still being deleted or could not be inspected; refusing to deploy."
+    }
     $groupProject = (& az group show `
         --name $ResourceGroupName `
         --query "tags.project" `
@@ -42,14 +50,16 @@ if ($groupExists -eq "true") {
         --query "[].{name:name,type:type}" `
         --output json `
         --only-show-errors | ConvertFrom-Json)
+    $knownResourceNames = @(
+        "dellivery-api",
+        "dellivery-ndr-poller",
+        "dellivery-reminders"
+    )
     $unexpectedResources = @(
         @($existingResources) | Where-Object {
-            $_.type -eq "Microsoft.DBforPostgreSQL/flexibleServers" -or
-            (
-                $_.name -notlike "delliverypilot*" -and
-                $_.name -ne "private.postgres.database.azure.com" -and
-                $_.name -notlike "private.postgres.database.azure.com/*"
-            )
+            $_.name -notlike "delliverypilot*" -and
+            $_.name -notin $knownResourceNames -and
+            $_.type -ne "Microsoft.Authorization/roleAssignments"
         }
     )
     if (
@@ -135,11 +145,11 @@ function Get-KeyVaultSecretValue {
     return ($value | Out-String).Trim()
 }
 
-$postgresPasswordBytes = New-Object byte[] 36
+$sqlPasswordBytes = New-Object byte[] 36
 $randomGenerator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 try {
-    $randomGenerator.GetBytes($postgresPasswordBytes)
-    $postgresAdminPassword = [Convert]::ToBase64String($postgresPasswordBytes) + "aA1!"
+    $randomGenerator.GetBytes($sqlPasswordBytes)
+    $sqlAdminPassword = [Convert]::ToBase64String($sqlPasswordBytes) + "aA1!"
 }
 finally {
     $randomGenerator.Dispose()
@@ -150,8 +160,8 @@ $parameterJson = @{
     '$schema' = "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#"
     contentVersion = "1.0.0.0"
     parameters = @{
-        postgresAdminPassword = @{
-            value = $postgresAdminPassword
+        sqlAdminPassword = @{
+            value = $sqlAdminPassword
         }
     }
 } | ConvertTo-Json -Depth 6
@@ -196,30 +206,11 @@ try {
     $registryName = $outputs.registryName.value
     $registryServer = $outputs.registryLoginServer.value
     $vaultName = $outputs.vaultName.value
-    $postgresName = $outputs.postgresName.value
     $containerEnvironmentName = $outputs.containerEnvironmentName.value
     $identityId = $outputs.appIdentityId.value
 
-    & az postgres flexible-server db show `
-        --resource-group $ResourceGroupName `
-        --server-name $postgresName `
-        --database-name dellivery `
-        --output none `
-        --only-show-errors 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        & az postgres flexible-server db create `
-            --resource-group $ResourceGroupName `
-            --server-name $postgresName `
-            --database-name dellivery `
-            --output none `
-            --only-show-errors
-        if ($LASTEXITCODE -ne 0) {
-            throw "Could not create the workflow database."
-        }
-    }
-
-    $databasePassword = [uri]::EscapeDataString($postgresAdminPassword)
-    $databaseUrl = "postgresql+psycopg2://delliveryadmin:$databasePassword@$($outputs.postgresHost.value):5432/dellivery?sslmode=require"
+    $databasePassword = [uri]::EscapeDataString($sqlAdminPassword)
+    $databaseUrl = "mssql+mssqlpython://delliverysqladmin:$databasePassword@$($outputs.sqlServerHost.value):1433/dellivery?encrypt=yes"
     Set-KeyVaultSecretFromFile $vaultName "database-url" $databaseUrl
     $encryptionKey = (& python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode('ascii'))" | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {
@@ -363,7 +354,7 @@ try {
     Write-Output "Deployment healthy: https://$fqdn"
     Write-Output "Ops username: pilot-ops"
     Write-Output "Retrieve the generated Ops password with: az keyvault secret show --vault-name $vaultName --name ops-password --query value --output tsv"
-    Write-Output "Evaluation hooks are enabled. Scheduled NDR polling and reminder jobs run every five minutes."
+    Write-Output "Evaluation hooks are enabled. Poller and reminder jobs run every 30 minutes and skip database access outside 8 AM-9 PM IST."
     Write-Output "The reminder is recorded in the chat only; no WhatsApp/SMS provider is configured."
     Write-Output "Azure cost budgets are alerts, not hard spending caps. Re-check free-tier expiry before it ends."
 }

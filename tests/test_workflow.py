@@ -14,6 +14,7 @@ from workflow import (
     ConversationTurnConflict,
     WorkflowStore,
     add_business_minutes,
+    is_business_hours,
 )
 
 
@@ -109,6 +110,12 @@ class WorkflowTests(unittest.TestCase):
             add_business_minutes(morning, 30),
             datetime(2026, 12, 22, 8, 30, tzinfo=IST).astimezone(timezone.utc),
         )
+
+    def test_database_jobs_only_run_during_ist_business_hours(self):
+        self.assertFalse(is_business_hours(datetime(2026, 12, 22, 7, 59, tzinfo=IST)))
+        self.assertTrue(is_business_hours(datetime(2026, 12, 22, 8, 0, tzinfo=IST)))
+        self.assertTrue(is_business_hours(datetime(2026, 12, 22, 20, 59, tzinfo=IST)))
+        self.assertFalse(is_business_hours(datetime(2026, 12, 22, 21, 0, tzinfo=IST)))
 
     def test_only_one_reminder_is_queued_for_silent_active_conversation(self):
         started = self.agent.start(make_ndr(awb="REMINDER-AWB"))

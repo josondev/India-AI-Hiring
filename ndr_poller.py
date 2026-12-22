@@ -8,10 +8,13 @@ from credential_protection import TmsKeyProtector
 from integrations import poll_open_ndrs
 from rate_limiter import DatabaseSlidingWindowRateLimiter
 from tms_client import TmsClient
-from workflow import WorkflowStore
+from workflow import WorkflowStore, is_business_hours
 
 
 def main() -> None:
+    if not is_business_hours():
+        print("poll_skipped_outside_ist_business_hours=true")
+        return
     api_key = os.environ.get("TMS_API_KEY")
     if not api_key:
         raise RuntimeError("TMS_API_KEY is not configured")

@@ -167,7 +167,7 @@ resource ndrPoller 'Microsoft.App/jobs@2024-03-01' = {
     configuration: {
       triggerType: 'Schedule'
       scheduleTriggerConfig: {
-        cronExpression: '*/5 * * * *'
+        cronExpression: '*/30 * * * *'
         parallelism: 1
         replicaCompletionCount: 1
       }
@@ -241,7 +241,7 @@ resource reminderWorker 'Microsoft.App/jobs@2024-03-01' = {
     configuration: {
       triggerType: 'Schedule'
       scheduleTriggerConfig: {
-        cronExpression: '*/5 * * * *'
+        cronExpression: '*/30 * * * *'
         parallelism: 1
         replicaCompletionCount: 1
       }

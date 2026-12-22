@@ -7,7 +7,20 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from sqlalchemy import Column, DateTime, Index, Integer, MetaData, String, Table, delete, func, insert, select
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    delete,
+    func,
+    insert,
+    select,
+    text,
+)
 from sqlalchemy.engine import Engine
 
 from tms_client import RateLimitWaitTimeout
@@ -24,6 +37,30 @@ _REQUESTS = Table(
     Column("requested_at", DateTime(timezone=True), nullable=False),
 )
 Index("ix_tms_rate_limit_key_time", _REQUESTS.c.key_hash, _REQUESTS.c.requested_at)
+
+
+def _acquire_sqlserver_lock(connection, key_hash: str, timeout_ms: int) -> None:
+    status = int(
+        connection.execute(
+            text(
+                "DECLARE @lock_result int; "
+                "EXEC @lock_result = sys.sp_getapplock "
+                "@Resource = :resource, "
+                "@LockMode = 'Exclusive', "
+                "@LockOwner = 'Transaction', "
+                "@LockTimeout = :lock_timeout; "
+                "SELECT @lock_result;"
+            ),
+            {
+                "resource": f"tms-rate-limit:{key_hash}",
+                "lock_timeout": timeout_ms,
+            },
+        ).scalar_one()
+    )
+    if status == -1:
+        raise RateLimitWaitTimeout(timeout_ms / 1000)
+    if status < 0:
+        raise RuntimeError(f"SQL Server rate-limit lock failed with status {status}")
 
 
 class DatabaseSlidingWindowRateLimiter:
@@ -73,11 +110,12 @@ class DatabaseSlidingWindowRateLimiter:
             connection = self._transaction()
             wait_seconds = 0.0
             try:
-                if self._engine.dialect.name == "postgresql":
-                    connection.execute(
-                        select(
-                            func.pg_advisory_xact_lock(func.hashtext(self._key_hash))
-                        )
+                if self._engine.dialect.name == "mssql":
+                    lock_timeout_ms = max(
+                        0, int((deadline - self._monotonic()) * 1000)
+                    )
+                    _acquire_sqlserver_lock(
+                        connection, self._key_hash, lock_timeout_ms
                     )
                 connection.execute(
                     delete(_REQUESTS).where(

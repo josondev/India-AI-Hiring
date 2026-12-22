@@ -32,7 +32,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool, StaticPool
 
 from address_parser import AddressFields, AddressParser
 from schema import NdrEvent
@@ -180,6 +180,11 @@ def add_business_minutes(value: datetime, minutes: int) -> datetime:
     return local.astimezone(UTC)
 
 
+def is_business_hours(value: datetime | None = None) -> bool:
+    local = _utcnow().astimezone(IST) if value is None else _as_utc(value).astimezone(IST)
+    return 8 <= local.hour < 21
+
+
 def _jsonable(value: Any) -> Any:
     if isinstance(value, date):
         return value.isoformat()
@@ -190,6 +195,17 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, (tuple, list)):
         return [_jsonable(item) for item in value]
     return value
+
+
+def _lock_rows(statement, table: Table, dialect_name: str, *, skip_locked: bool = False):
+    if dialect_name == "mssql":
+        hints = ["UPDLOCK", "ROWLOCK"]
+        if skip_locked:
+            hints.append("READPAST")
+        return statement.with_hint(
+            table, f"WITH ({', '.join(hints)})", dialect_name="mssql"
+        )
+    return statement.with_for_update(skip_locked=skip_locked)
 
 
 def _language(value: str | None) -> str:
@@ -367,8 +383,8 @@ def _merge_address(existing: AddressFields, incoming: AddressFields) -> AddressF
 class WorkflowStore:
     """SQLAlchemy-backed conversation and transactional outbox store.
 
-    SQLite is suitable for local tests. Set DATABASE_URL to an Azure Database
-    for PostgreSQL URL for a deployed instance.
+    SQLite is suitable for local tests. Set DATABASE_URL to an Azure SQL
+    Database URL for a deployed instance.
     """
 
     def __init__(self, database_url: str | None = None):
@@ -381,6 +397,11 @@ class WorkflowStore:
             connect_args["check_same_thread"] = False
             if database_url in {"sqlite://", "sqlite:///:memory:"}:
                 engine_options["poolclass"] = StaticPool
+        elif database_url.startswith("mssql+"):
+            from mssql_python import pooling
+
+            pooling(enabled=False)
+            engine_options["poolclass"] = NullPool
         self.engine: Engine = create_engine(
             database_url,
             connect_args=connect_args,
@@ -638,9 +659,13 @@ class WorkflowStore:
         now = _utcnow()
         with self.engine.begin() as connection:
             row = connection.execute(
-                select(self._conversations)
-                .where(self._conversations.c.id == conversation_id)
-                .with_for_update()
+                _lock_rows(
+                    select(self._conversations).where(
+                        self._conversations.c.id == conversation_id
+                    ),
+                    self._conversations,
+                    self.engine.dialect.name,
+                )
             ).mappings().first()
             if not row:
                 raise KeyError("conversation not found")
@@ -721,9 +746,13 @@ class WorkflowStore:
         now = _utcnow()
         with self.engine.begin() as connection:
             row = connection.execute(
-                select(self._conversations)
-                .where(self._conversations.c.id == conversation_id)
-                .with_for_update()
+                _lock_rows(
+                    select(self._conversations).where(
+                        self._conversations.c.id == conversation_id
+                    ),
+                    self._conversations,
+                    self.engine.dialect.name,
+                )
             ).mappings().first()
             if not row:
                 raise KeyError("conversation not found")
@@ -998,9 +1027,13 @@ class WorkflowStore:
         now = _utcnow()
         with self.engine.begin() as connection:
             row = connection.execute(
-                select(self._conversations)
-                .where(self._conversations.c.id == conversation_id)
-                .with_for_update()
+                _lock_rows(
+                    select(self._conversations).where(
+                        self._conversations.c.id == conversation_id
+                    ),
+                    self._conversations,
+                    self.engine.dialect.name,
+                )
             ).mappings().first()
             if not row:
                 raise KeyError("conversation not found")
@@ -1034,9 +1067,13 @@ class WorkflowStore:
         now = _utcnow()
         with self.engine.begin() as connection:
             row = connection.execute(
-                select(self._conversations)
-                .where(self._conversations.c.id == conversation_id)
-                .with_for_update()
+                _lock_rows(
+                    select(self._conversations).where(
+                        self._conversations.c.id == conversation_id
+                    ),
+                    self._conversations,
+                    self.engine.dialect.name,
+                )
             ).mappings().first()
             if not row:
                 raise KeyError("conversation not found")
@@ -1076,17 +1113,21 @@ class WorkflowStore:
         sent = 0
         with self.engine.begin() as connection:
             candidates = connection.execute(
-                select(self._conversations)
-                .where(
-                    self._conversations.c.status == ConversationStatus.ACTIVE.value,
-                    self._conversations.c.opted_out.is_(False),
-                    self._conversations.c.reminder_sent_at.is_(None),
-                    self._conversations.c.reminder_due_at.is_not(None),
-                    self._conversations.c.reminder_due_at <= current,
+                _lock_rows(
+                    select(self._conversations)
+                    .where(
+                        self._conversations.c.status == ConversationStatus.ACTIVE.value,
+                        self._conversations.c.opted_out.is_(False),
+                        self._conversations.c.reminder_sent_at.is_(None),
+                        self._conversations.c.reminder_due_at.is_not(None),
+                        self._conversations.c.reminder_due_at <= current,
+                    )
+                    .order_by(self._conversations.c.reminder_due_at)
+                    .limit(limit),
+                    self._conversations,
+                    self.engine.dialect.name,
+                    skip_locked=True,
                 )
-                .order_by(self._conversations.c.reminder_due_at)
-                .limit(limit)
-                .with_for_update(skip_locked=True)
             ).mappings().all()
             for row in candidates:
                 has_customer_reply = connection.execute(
@@ -1306,18 +1347,25 @@ class WorkflowStore:
                 if not row:
                     return None
                 conversation = connection.execute(
-                    select(self._conversations)
-                    .where(self._conversations.c.id == row["conversation_id"])
-                    .with_for_update()
+                    _lock_rows(
+                        select(self._conversations).where(
+                            self._conversations.c.id == row["conversation_id"]
+                        ),
+                        self._conversations,
+                        self.engine.dialect.name,
+                    )
                 ).mappings().one()
                 locked_row = connection.execute(
-                    select(self._outbox)
-                    .where(
-                        self._outbox.c.id == row["id"],
-                        self._outbox.c.status == "pending",
-                        self._outbox.c.available_at <= now,
+                    _lock_rows(
+                        select(self._outbox).where(
+                            self._outbox.c.id == row["id"],
+                            self._outbox.c.status == "pending",
+                            self._outbox.c.available_at <= now,
+                        ),
+                        self._outbox,
+                        self.engine.dialect.name,
+                        skip_locked=True,
                     )
-                    .with_for_update(skip_locked=True)
                 ).mappings().first()
                 if not locked_row:
                     continue
@@ -1379,14 +1427,20 @@ class WorkflowStore:
         now = _utcnow()
         with self.engine.begin() as connection:
             conversation = connection.execute(
-                select(self._conversations)
-                .where(self._conversations.c.id == record.conversation_id)
-                .with_for_update()
+                _lock_rows(
+                    select(self._conversations).where(
+                        self._conversations.c.id == record.conversation_id
+                    ),
+                    self._conversations,
+                    self.engine.dialect.name,
+                )
             ).mappings().one()
             row = connection.execute(
-                select(self._outbox)
-                .where(self._outbox.c.id == record.id)
-                .with_for_update()
+                _lock_rows(
+                    select(self._outbox).where(self._outbox.c.id == record.id),
+                    self._outbox,
+                    self.engine.dialect.name,
+                )
             ).mappings().first()
             if not row:
                 raise KeyError("outbox action not found")

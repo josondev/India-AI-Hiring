@@ -9,8 +9,8 @@ $env:DATABASE_URL = "sqlite:///./dellivery_dev.sqlite3"
 uvicorn api:app --host 127.0.0.1 --port 8000
 ```
 
-In Azure, configure `TMS_KEY_ENCRYPTION_KEY` from Key Vault and use a managed
-PostgreSQL connection for `DATABASE_URL`. Keep evaluation routes disabled in
+In Azure, configure `TMS_KEY_ENCRYPTION_KEY` from Key Vault and use the
+configured Azure SQL connection for `DATABASE_URL`. Keep evaluation routes disabled in
 deployments that do not need them. `/healthz` is available regardless of the
 evaluation flag.
 
@@ -45,7 +45,7 @@ it to an external channel.
 `python ndr_poller.py` is the current NDR ingestion worker. It polls the newest
 open NDR page and one rotating historical page per run. Schedule it separately
 from the API (for example as an Azure Container Apps Job), with the same
-PostgreSQL database, tenant TMS key, and encryption key. The database-backed
+Azure SQL database, tenant TMS key, and encryption key. The database-backed
 rate limiter coordinates its TMS requests with API traffic using a 28
 requests-per-minute budget.
 

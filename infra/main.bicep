@@ -8,23 +8,22 @@ param location string = 'centralindia'
 @maxLength(16)
 param namePrefix string = 'delliverypilot'
 
-@description('PostgreSQL administrator password. Supply it through a secure parameter file.')
+@description('Azure SQL administrator password. Supply it through a secure parameter file.')
 @secure()
 @minLength(16)
-param postgresAdminPassword string
+param sqlAdminPassword string
 
 var suffix = uniqueString(subscription().id, resourceGroup().id, namePrefix)
 var compactPrefix = toLower(replace(namePrefix, '-', ''))
 var registryName = take('${compactPrefix}${suffix}', 50)
 var vaultName = take('${compactPrefix}${suffix}', 24)
-var postgresName = take('${namePrefix}-pg-${suffix}', 63)
+var sqlServerName = take('${compactPrefix}sql${suffix}', 63)
 var workspaceName = take('${namePrefix}-logs-${suffix}', 63)
 var environmentName = take('${namePrefix}-env-${suffix}', 60)
 var identityName = take('${namePrefix}-identity-${suffix}', 60)
 var acrPullRoleId = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 var keyVaultSecretsUserRoleId = '4633458b-17de-408a-b874-0445c86b69e6'
 var virtualNetworkName = take('${namePrefix}-vnet-${suffix}', 60)
-var postgresPrivateDnsZoneName = 'private.postgres.database.azure.com'
 
 resource virtualNetwork 'Microsoft.Network/virtualNetworks@2023-09-01' = {
   name: virtualNetworkName
@@ -40,6 +39,11 @@ resource virtualNetwork 'Microsoft.Network/virtualNetworks@2023-09-01' = {
         name: 'container-apps'
         properties: {
           addressPrefix: '10.42.0.0/23'
+          serviceEndpoints: [
+            {
+              service: 'Microsoft.Sql'
+            }
+          ]
           delegations: [
             {
               name: 'container-apps'
@@ -50,38 +54,7 @@ resource virtualNetwork 'Microsoft.Network/virtualNetworks@2023-09-01' = {
           ]
         }
       }
-      {
-        name: 'postgres'
-        properties: {
-          addressPrefix: '10.42.2.0/28'
-          delegations: [
-            {
-              name: 'postgres'
-              properties: {
-                serviceName: 'Microsoft.DBforPostgreSQL/flexibleServers'
-              }
-            }
-          ]
-        }
-      }
     ]
-  }
-}
-
-resource postgresPrivateDns 'Microsoft.Network/privateDnsZones@2020-06-01' = {
-  name: postgresPrivateDnsZoneName
-  location: 'global'
-}
-
-resource postgresDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2020-06-01' = {
-  parent: postgresPrivateDns
-  name: take('${virtualNetworkName}-link', 80)
-  location: 'global'
-  properties: {
-    registrationEnabled: false
-    virtualNetwork: {
-      id: virtualNetwork.id
-    }
   }
 }
 
@@ -155,45 +128,54 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
   }
 }
 
-resource postgres 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
-  name: postgresName
+resource sqlServer 'Microsoft.Sql/servers@2023-08-01' = {
+  name: sqlServerName
+  location: location
+  properties: {
+    administratorLogin: 'delliverysqladmin'
+    administratorLoginPassword: sqlAdminPassword
+    minimalTlsVersion: '1.2'
+    publicNetworkAccess: 'Enabled'
+    version: '12.0'
+  }
+}
+
+resource sqlDatabase 'Microsoft.Sql/servers/databases@2023-08-01' = {
+  parent: sqlServer
+  name: 'dellivery'
   location: location
   sku: {
-    name: 'Standard_B1ms'
-    tier: 'Burstable'
+    name: 'GP_S_Gen5'
+    tier: 'GeneralPurpose'
+    family: 'Gen5'
+    capacity: 2
   }
   properties: {
-    administratorLogin: 'delliveryadmin'
-    administratorLoginPassword: postgresAdminPassword
-    authConfig: {
-      activeDirectoryAuth: 'Disabled'
-      passwordAuth: 'Enabled'
-      tenantId: tenant().tenantId
-    }
-    version: '16'
-    backup: {
-      backupRetentionDays: 7
-      geoRedundantBackup: 'Disabled'
-    }
-    highAvailability: {
-      mode: 'Disabled'
-    }
-    network: {
-      delegatedSubnetResourceId: resourceId(
-        'Microsoft.Network/virtualNetworks/subnets',
-        virtualNetworkName,
-        'postgres'
-      )
-      privateDnsZoneArmResourceId: postgresPrivateDns.id
-      publicNetworkAccess: 'Disabled'
-    }
-    storage: {
-      autoGrow: 'Disabled'
-      storageSizeGB: 32
-    }
+    autoPauseDelay: 15
+    createMode: 'Default'
+    freeLimitExhaustionBehavior: 'AutoPause'
+    maxSizeBytes: 34359738368
+    minCapacity: json('0.5')
+    readScale: 'Disabled'
+    requestedBackupStorageRedundancy: 'Local'
+    useFreeLimit: true
+    zoneRedundant: false
+  }
+}
+
+resource sqlNetworkRule 'Microsoft.Sql/servers/virtualNetworkRules@2023-08-01' = {
+  parent: sqlServer
+  name: 'container-apps'
+  properties: {
+    virtualNetworkSubnetId: resourceId(
+      'Microsoft.Network/virtualNetworks/subnets',
+      virtualNetworkName,
+      'container-apps'
+    )
+    ignoreMissingVnetServiceEndpoint: false
   }
   dependsOn: [
-    postgresDnsLink
+    virtualNetwork
   ]
 }
 
@@ -232,8 +214,9 @@ output location string = location
 output registryName string = registry.name
 output registryLoginServer string = registry.properties.loginServer
 output vaultName string = vault.name
-output postgresName string = postgres.name
-output postgresHost string = '${postgres.name}.postgres.database.azure.com'
+output sqlServerName string = sqlServer.name
+output sqlServerHost string = sqlServer.properties.fullyQualifiedDomainName
+output sqlDatabaseName string = sqlDatabase.name
 output containerEnvironmentName string = containerEnvironment.name
 output appIdentityId string = appIdentity.id
 output appIdentityClientId string = appIdentity.properties.clientId
