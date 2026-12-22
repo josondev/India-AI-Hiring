@@ -165,6 +165,32 @@ class TmsClientTests(unittest.TestCase):
             "stable-action-key",
         )
 
+    def test_server_error_retry_reuses_idempotency_key(self):
+        opener = ResponseQueue(
+            [
+                HTTPError(
+                    "https://tms.example/v1/shipments/A/reattempt",
+                    500,
+                    "server error",
+                    Message(),
+                    None,
+                ),
+                FakeResponse({"awb": "A", "status": "reattempt_scheduled"}),
+            ]
+        )
+        client = self.make_client(opener)
+
+        result = client.schedule_reattempt(
+            "A", "2026-12-23", "morning", "test", "stable-action-key"
+        )
+
+        self.assertEqual(result.status, "reattempt_scheduled")
+        self.assertEqual(len(opener.requests), 2)
+        self.assertEqual(
+            opener.requests[0][0].get_header("Idempotency-key"),
+            opener.requests[1][0].get_header("Idempotency-key"),
+        )
+
     def test_client_rate_limit_wait_exhaustion_is_structured(self):
         limiter = SlidingWindowRateLimiter(max_requests=1, window_seconds=60)
         limiter.acquire(max_wait_seconds=0)
