@@ -45,6 +45,7 @@ class TmsApiError(TmsClientError):
 
 class TmsTransportError(TmsClientError):
     def __init__(self) -> None:
+        self.retryable = True
         super().__init__("TMS transport request failed")
 
 
