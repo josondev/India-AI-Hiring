@@ -39,14 +39,23 @@ if ($groupExists -eq "true") {
     }
     $existingResources = (& az resource list `
         --resource-group $ResourceGroupName `
-        --query "[].id" `
+        --query "[].{name:name,type:type}" `
         --output json `
         --only-show-errors | ConvertFrom-Json)
+    $unexpectedResources = @(
+        @($existingResources) | Where-Object {
+            $_.type -eq "Microsoft.DBforPostgreSQL/flexibleServers" -or
+            (
+                $_.name -notlike "delliverypilot*" -and
+                $_.name -notlike "private.postgres.database.azure.com/*"
+            )
+        }
+    )
     if (
         $LASTEXITCODE -ne 0 -or
-        ($null -ne $existingResources -and @($existingResources).Count -gt 0)
+        $unexpectedResources.Count -gt 0
     ) {
-        throw "The dedicated resource group contains resources; refusing to overwrite them."
+        throw "The dedicated resource group contains unrelated resources or a database; refusing to overwrite it."
     }
 }
 
@@ -209,7 +218,7 @@ try {
     }
 
     $databasePassword = [uri]::EscapeDataString($postgresAdminPassword)
-    $databaseUrl = "postgresql+psycopg2://dellivery_admin:$databasePassword@$($outputs.postgresHost.value):5432/dellivery?sslmode=require"
+    $databaseUrl = "postgresql+psycopg2://delliveryadmin:$databasePassword@$($outputs.postgresHost.value):5432/dellivery?sslmode=require"
     Set-KeyVaultSecretFromFile $vaultName "database-url" $databaseUrl
     $encryptionKey = (& python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode('ascii'))" | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {

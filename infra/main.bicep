@@ -163,7 +163,7 @@ resource postgres 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
     tier: 'Burstable'
   }
   properties: {
-    administratorLogin: 'dellivery_admin'
+    administratorLogin: 'delliveryadmin'
     administratorLoginPassword: postgresAdminPassword
     authConfig: {
       activeDirectoryAuth: 'Disabled'
