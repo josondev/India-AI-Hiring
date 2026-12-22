@@ -15,6 +15,20 @@ database. Enable the service's encryption at rest and configure network access
 for the Container Apps environment. The database is the source of truth; queue
 messages contain only an outbox ID, never a customer message or address.
 
+The cost-optimized Bicep template matches the
+[Azure for Students](https://azure.microsoft.com/en-us/free/students/) free
+amounts: PostgreSQL Flexible Server B1ms with 32 GB storage, and ACR Standard.
+Microsoft's offer page lists these as 12-month amounts for eligible new Azure
+customers; the account's eligibility and remaining free period have not been
+verified.
+Container Apps should use consumption-only scaling with zero minimum replicas.
+The Container Apps environment sends no platform logs to Log Analytics, avoiding
+an open-ended ingestion charge; operational conversation history remains in
+the database timeline. This trades centralized platform-log retention for cost.
+Key Vault, private DNS queries, and any usage above free quotas can still incur
+charges. Free amounts expire, and Azure budgets notify but do not hard-stop
+spending, so re-check costs before deployment and before the free period ends.
+
 Create a Service Bus queue with duplicate detection enabled and grant the API
 identity **Azure Service Bus Data Sender** and the worker identity **Azure
 Service Bus Data Receiver**. `AzureServiceBusQueue` and
@@ -61,12 +75,12 @@ signed bearer token.
 ## Safety and scope
 
 The conversation policy is deterministic in this chunk; no LLM is called.
-Customer text is stored for the future Ops conversation view, and structured
-address values are stored in the database/outbox. Restrict database access,
-use Azure PostgreSQL encryption at rest, keep diagnostic query logging from
-capturing bind values, and never log raw message text or outbox payloads.
+Customer text is stored for the Ops conversation view, and structured address
+values are stored in the database/outbox. Restrict database access, use Azure
+PostgreSQL encryption at rest, and never log raw message text or outbox
+payloads.
 
-``STOP` is committed before an opt-out write is queued. Pending delivery actions
+`STOP` is committed before an opt-out write is queued. Pending delivery actions
 are canceled. If an action is already in flight, the timeline records the race
 and requires Ops to cancel manually; the system does not claim it can retract a
 request already sent to the TMS.
