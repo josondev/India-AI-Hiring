@@ -90,6 +90,18 @@ function New-RandomSecret {
     }
 }
 
+function New-FernetKey {
+    $bytes = New-Object byte[] 32
+    $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $generator.GetBytes($bytes)
+        return [Convert]::ToBase64String($bytes).Replace("+", "-").Replace("/", "_")
+    }
+    finally {
+        $generator.Dispose()
+    }
+}
+
 function Invoke-AzJson {
     param([string[]]$Arguments)
     $output = & az @Arguments
@@ -213,11 +225,11 @@ try {
     $databasePassword = [uri]::EscapeDataString($sqlAdminPassword)
     $databaseUrl = "mssql+mssqlpython://delliverysqladmin:$databasePassword@$($outputs.sqlServerHost.value):1433/dellivery?encrypt=yes"
     Set-KeyVaultSecretFromFile $vaultName "database-url" $databaseUrl
-    $encryptionKey = (& python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode('ascii'))" | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not generate the TMS credential-encryption key."
+    $encryptionKey = Get-KeyVaultSecretValue $vaultName "tms-key-encryption-key"
+    if (-not $encryptionKey) {
+        $encryptionKey = New-FernetKey
+        Set-KeyVaultSecretFromFile $vaultName "tms-key-encryption-key" $encryptionKey
     }
-    Set-KeyVaultSecretFromFile $vaultName "tms-key-encryption-key" $encryptionKey
     Set-KeyVaultSecretFromFile $vaultName "chat-link-signing-key" (New-RandomSecret)
     Set-KeyVaultSecretFromFile $vaultName "ops-username" "pilot-ops"
     $opsPassword = New-RandomSecret
