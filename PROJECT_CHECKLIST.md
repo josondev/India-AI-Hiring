@@ -6,7 +6,8 @@ The order prioritizes the mandatory pilot requirements. The seven locked limits 
 
 - [x] Create this prioritized checklist to track scope, acceptance, and completed work.
 - [x] Initialize Git locally; verify all supplied pilot-pack files are ignored and untracked.
-- [ ] Create and connect the public GitHub repository after confirming its name.
+- [x] Create and connect `josondev/India-AI-Hiring` as a private GitHub repository during development.
+- [ ] At final release, verify no pilot-pack files or secrets are tracked, then make the GitHub repository public as required by the brief.
 
 ## 1. Discovery and acceptance criteria — M1
 
@@ -71,3 +72,11 @@ Prioritized the mandatory pilot requirements, embedded the seven locked constrai
 ### Local repository hygiene established
 
 Initialized Git and verified with `git check-ignore -v` that `README.md`, `client_brief.md`, `kickoff_transcript.md`, `ndr_events.jsonl`, `sample_conversations.jsonl`, and `diagram.txt` are ignored. Git status shows only `.gitignore` and this checklist as untracked; none of the supplied pack files are staged or tracked.
+
+### GitHub publication plan agreed
+
+Use a private repository during development and publish it only at final release, after checking tracked files and secrets.
+
+### Private GitHub repository connected
+
+Created `https://github.com/josondev/India-AI-Hiring` as private, configured it as `origin`, and pushed the initial setup commit. The repository is clean and tracks `master`; the supplied pilot-pack files remain ignored locally.
