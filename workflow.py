@@ -1241,12 +1241,11 @@ class ConversationAgent:
             return self._handle_reattempt(conversation, text, template)
         if conversation.state == "awaiting_prepaid":
             if _is_yes(text):
-                return self._propose(
+                return self._queue_action(
                     conversation,
                     text,
                     "prepaid",
                     {},
-                    "confirm_prepaid",
                     template,
                 )
             if _is_no(text):
@@ -1261,7 +1260,15 @@ class ConversationAgent:
                 )
                 return AgentTurn(conversation_id, (reply,))
         if conversation.state == "awaiting_rto":
-            if _is_yes(text) or re.search(
+            if _is_yes(text):
+                return self._queue_action(
+                    conversation,
+                    text,
+                    "rto",
+                    {"reason": "customer_confirmed_refusal"},
+                    template,
+                )
+            if re.search(
                 r"\b(?:don't want|do not want|cancel|return|never ordered)\b|"
                 r"अब नहीं चाहिए|वापस ले जाइए|திருப்பி அனுப்ப|வேண்டாம்",
                 text,
@@ -1296,6 +1303,29 @@ class ConversationAgent:
             re.search(r"\b(?:flat|house|address|landmark|pincode|pin)\b", text, re.I)
             or re.search(r"வீட்டு\s*எண்|முகவரி|அஞ்சல்\s*குறியீடு|पता|पिन", text)
             or re.search(r"(?<!\d)[1-9]\d{5}(?!\d)", text)
+        )
+
+    def _queue_action(
+        self,
+        conversation: ConversationRecord,
+        customer_text: str,
+        action_type: str,
+        payload: Mapping[str, Any],
+        template: Mapping[str, str],
+    ) -> AgentTurn:
+        self._save_turn(
+            conversation,
+            customer_text,
+            state="action_pending",
+            status=ConversationStatus.ACTION_PENDING,
+            state_data=conversation.state_data,
+            replies=(template["pending"],),
+            action=(action_type, payload),
+        )
+        return AgentTurn(
+            conversation.id,
+            (template["pending"],),
+            action_queued=True,
         )
 
     def _handle_address(

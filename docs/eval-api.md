@@ -33,3 +33,12 @@ pending action using its original idempotency key.
 These are evaluation routes, not customer-facing signed chat routes. Do not
 expose them as a public customer channel. Operations authentication and the
 customer channel are separate remaining delivery work.
+
+## Offline corpus replay
+
+Run `python eval_runner.py` with the locally supplied `sample_conversations.jsonl`
+to replay the 300 labeled examples against an in-memory TMS stub. The runner
+prints outcome accuracy overall and by language, exact structured address
+matches, invalid-pincode write checks, and confirms that it made zero external
+TMS writes. It does not measure live pincode serviceability, channel delivery,
+or reminder timing.

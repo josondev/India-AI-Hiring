@@ -317,12 +317,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.store.pending_outbox_count(), 0)
         self.assertIn("serviceable", response.messages[0].lower())
 
-    def test_prepaid_requires_confirmation_and_updates_tms(self):
+    def test_yes_to_prepaid_question_updates_tms_without_redundant_confirmation(self):
         started = self.agent.start(
             make_ndr("COD_NOT_READY", "en", "PREPAID-AWB")
         )
-        proposal = self.agent.handle_message(started.conversation_id, "Yes")
-        self.assertFalse(proposal.action_queued)
         confirmed = self.agent.handle_message(started.conversation_id, "Yes")
 
         self.assertTrue(confirmed.action_queued)
@@ -330,7 +328,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result.status, "succeeded")
         self.assertEqual(self.tms.calls[0][0], "prepaid")
 
-    def test_refusal_rto_requires_confirmation_and_updates_tms(self):
+    def test_yes_to_rto_question_updates_tms_without_redundant_confirmation(self):
+        started = self.agent.start(
+            make_ndr("CUSTOMER_REFUSED", "en", "RTO-YES-AWB")
+        )
+
+        confirmed = self.agent.handle_message(started.conversation_id, "Yes")
+
+        self.assertTrue(confirmed.action_queued)
+        result = self.agent.process_next_action(started.conversation_id)
+        self.assertEqual(result.status, "succeeded")
+        self.assertEqual(self.tms.calls[0][0], "rto")
+
+    def test_explicit_return_request_requires_confirmation(self):
         started = self.agent.start(
             make_ndr("CUSTOMER_REFUSED", "en", "RTO-AWB")
         )
