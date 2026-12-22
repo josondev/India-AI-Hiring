@@ -52,6 +52,7 @@ if ($groupExists -eq "true") {
         --only-show-errors | ConvertFrom-Json)
     $knownResourceNames = @(
         "dellivery-api",
+        "dellivery-ops",
         "dellivery-ndr-poller",
         "dellivery-reminders"
     )

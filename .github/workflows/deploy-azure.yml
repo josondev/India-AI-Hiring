@@ -18,8 +18,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate deployment confirmation and Azure OIDC variables
+        env:
+          CONFIRM_SQL_FREE_TIER: ${{ inputs.confirm_sql_free_tier }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/master" ]]; then
+            echo "::error::Azure deployment can only run from master."
+            exit 1
+          fi
+          if [[ "$CONFIRM_SQL_FREE_TIER" != "true" ]]; then
+            echo "::error::Confirm SQL free-tier eligibility, regional capacity, networking, and the cost review before deployment."
+            exit 1
+          fi
+          if [[ -z "$AZURE_CLIENT_ID" || -z "$AZURE_TENANT_ID" || -z "$AZURE_SUBSCRIPTION_ID" ]]; then
+            echo "::error::Set AZURE_CLIENT_ID, AZURE_TENANT_ID, and AZURE_SUBSCRIPTION_ID as repository variables."
+            exit 1
+          fi
+
   deploy:
-    if: ${{ inputs.confirm_sql_free_tier && github.ref == 'refs/heads/master' }}
+    needs: preflight
     runs-on: windows-latest
     timeout-minutes: 60
     environment: pilot-production
