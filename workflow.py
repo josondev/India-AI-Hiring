@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Callable, Mapping
@@ -25,6 +25,7 @@ from sqlalchemy import (
     Text,
     create_engine,
     event,
+    inspect,
     insert,
     select,
     update,
@@ -112,6 +113,7 @@ class ConversationRecord:
     stop_ack_sent: bool
     action_sequence: int
     version: int
+    tms_key_ciphertext: str | None = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -269,6 +271,10 @@ def _templates(language: str) -> Mapping[str, str]:
     }[_language(language)]
 
 
+def action_completion_message(language: str) -> str:
+    return _templates(language)["done"]
+
+
 def _parse_reattempt_date(text: str, today: date) -> date | None:
     match = _DATE.search(text)
     if match:
@@ -363,6 +369,7 @@ class WorkflowStore:
             Column("stop_ack_sent", Boolean, nullable=False, default=False),
             Column("action_sequence", Integer, nullable=False, default=0),
             Column("version", Integer, nullable=False, default=0),
+            Column("tms_key_ciphertext", Text),
             Column("created_at", DateTime(timezone=True), nullable=False),
             Column("updated_at", DateTime(timezone=True), nullable=False),
         )
@@ -432,6 +439,14 @@ class WorkflowStore:
                 cursor.execute("PRAGMA busy_timeout=5000")
                 cursor.close()
         self._metadata.create_all(self.engine)
+        conversation_columns = {
+            column["name"] for column in inspect(self.engine).get_columns("conversations")
+        }
+        if "tms_key_ciphertext" not in conversation_columns:
+            with self.engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "ALTER TABLE conversations ADD COLUMN tms_key_ciphertext TEXT"
+                )
 
     def close(self) -> None:
         self.engine.dispose()
@@ -443,6 +458,7 @@ class WorkflowStore:
         initial_message: str,
         initial_state: str,
         city: str,
+        tms_key_ciphertext: str | None = None,
     ) -> tuple[ConversationRecord, bool]:
         existing = self._find_by_ndr_id(ndr.ndr_id)
         if existing:
@@ -465,6 +481,7 @@ class WorkflowStore:
             "stop_ack_sent": False,
             "action_sequence": 0,
             "version": 0,
+            "tms_key_ciphertext": tms_key_ciphertext,
             "created_at": now,
             "updated_at": now,
         }
@@ -528,6 +545,7 @@ class WorkflowStore:
             stop_ack_sent=bool(row["stop_ack_sent"]),
             action_sequence=int(row["action_sequence"]),
             version=int(row["version"]),
+            tms_key_ciphertext=row["tms_key_ciphertext"],
         )
 
     def get_conversation(self, conversation_id: str) -> ConversationRecord:
@@ -1013,6 +1031,27 @@ class WorkflowStore:
                 },
                 now,
             )
+            if (
+                succeeded
+                and not conversation["opted_out"]
+                and record.action_type != "opt_out"
+            ):
+                connection.execute(
+                    insert(self._messages).values(
+                        id=str(uuid.uuid4()),
+                        conversation_id=record.conversation_id,
+                        direction="agent",
+                        text=action_completion_message(conversation["language"]),
+                        created_at=now,
+                    )
+                )
+                self._add_timeline(
+                    connection,
+                    record.conversation_id,
+                    "customer_action_confirmed",
+                    {"action_type": record.action_type},
+                    now,
+                )
             changes: dict[str, Any] = {
                 "updated_at": now,
                 "version": int(conversation["version"]) + 1,
@@ -1066,7 +1105,9 @@ class ConversationAgent:
         self.clock = clock or (lambda: datetime.now(IST))
         self.address_parser = address_parser or AddressParser()
 
-    def start(self, ndr: NdrEvent) -> AgentTurn:
+    def start(
+        self, ndr: NdrEvent, *, tms_key_ciphertext: str | None = None
+    ) -> AgentTurn:
         language = _language(ndr.customer.preferred_language)
         template = _templates(language)
         if ndr.reason_code == "ADDRESS_ISSUE":
@@ -1087,6 +1128,7 @@ class ConversationAgent:
             message,
             state,
             ndr.address.city,
+            tms_key_ciphertext=tms_key_ciphertext,
         )
         return AgentTurn(
             conversation_id=record.id,
@@ -1137,11 +1179,18 @@ class ConversationAgent:
             return AgentTurn(
                 conversation_id=conversation_id,
                 messages=(template["stop"],) if handled else (),
+                action_queued=handled,
                 opted_out=True,
                 handed_off=escalated,
             )
         if conversation.opted_out:
             return AgentTurn(conversation_id=conversation_id, messages=(), opted_out=True)
+        if conversation.status == ConversationStatus.ACTION_PENDING:
+            return AgentTurn(
+                conversation_id=conversation_id,
+                messages=(template["pending"],),
+                action_queued=True,
+            )
         if conversation.status in {
             ConversationStatus.CLOSED,
             ConversationStatus.RESOLVED,
