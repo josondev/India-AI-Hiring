@@ -1,0 +1,25 @@
+# Locally supplied pilot pack: keep source data and customer examples out of Git.
+/README.md
+/client_brief.md
+/kickoff_transcript.md
+/ndr_events.jsonl
+/sample_conversations.jsonl
+/diagram.txt
+
+# Local configuration and generated files.
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+*.sqlite
+*.sqlite3
+node_modules/
+dist/
+build/
