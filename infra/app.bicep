@@ -20,7 +20,8 @@ param vaultName string
 param appName string = 'dellivery-api'
 
 var vaultUri = 'https://${vaultName}.${environment().suffixes.keyvaultDns}'
-var image = '${registryServer}/dellivery-api:${imageTag}'
+var apiImage = '${registryServer}/dellivery-api:${imageTag}'
+var opsImage = '${registryServer}/dellivery-ops:${imageTag}'
 var keyVaultSecrets = [
   {
     name: 'database-url'
@@ -45,6 +46,11 @@ var keyVaultSecrets = [
   {
     name: 'ops-password'
     keyVaultUrl: '${vaultUri}/secrets/ops-password'
+    identity: appIdentityId
+  }
+  {
+    name: 'reflex-secret-key'
+    keyVaultUrl: '${vaultUri}/secrets/reflex-secret-key'
     identity: appIdentityId
   }
 ]
@@ -96,7 +102,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
       containers: [
         {
           name: 'api'
-          image: image
+          image: apiImage
           resources: {
             cpu: any('0.25')
             memory: '0.5Gi'
@@ -153,6 +159,98 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
   }
 }
 
+resource opsFrontend 'Microsoft.App/containerApps@2024-03-01' = {
+  name: 'dellivery-ops'
+  location: location
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${appIdentityId}': {}
+    }
+  }
+  properties: {
+    managedEnvironmentId: containerEnvironmentId
+    configuration: {
+      activeRevisionsMode: 'Single'
+      ingress: {
+        external: true
+        targetPort: 3000
+        transport: 'auto'
+        allowInsecure: false
+      }
+      registries: [
+        {
+          server: registryServer
+          identity: appIdentityId
+        }
+      ]
+      secrets: [
+        {
+          name: 'ops-username'
+          keyVaultUrl: '${vaultUri}/secrets/ops-username'
+          identity: appIdentityId
+        }
+        {
+          name: 'ops-password'
+          keyVaultUrl: '${vaultUri}/secrets/ops-password'
+          identity: appIdentityId
+        }
+        {
+          name: 'reflex-secret-key'
+          keyVaultUrl: '${vaultUri}/secrets/reflex-secret-key'
+          identity: appIdentityId
+        }
+      ]
+    }
+    template: {
+      containers: [
+        {
+          name: 'ops'
+          image: opsImage
+          resources: {
+            cpu: any('0.25')
+            memory: '0.5Gi'
+          }
+          env: [
+            {
+              name: 'DELLIVERY_API_URL'
+              value: 'https://${api.properties.configuration.ingress.fqdn}'
+            }
+            {
+              name: 'OPS_USERNAME'
+              secretRef: 'ops-username'
+            }
+            {
+              name: 'OPS_PASSWORD'
+              secretRef: 'ops-password'
+            }
+            {
+              name: 'REFLEX_SECRET_KEY'
+              secretRef: 'reflex-secret-key'
+            }
+          ]
+          probes: [
+            {
+              type: 'Readiness'
+              httpGet: {
+                path: '/'
+                port: 3000
+                scheme: 'HTTP'
+              }
+              initialDelaySeconds: 30
+              periodSeconds: 30
+            }
+          ]
+        }
+      ]
+      scale: {
+        minReplicas: 0
+        maxReplicas: 1
+      }
+    }
+  }
+}
+
 resource ndrPoller 'Microsoft.App/jobs@2024-03-01' = {
   name: 'dellivery-ndr-poller'
   location: location
@@ -194,7 +292,7 @@ resource ndrPoller 'Microsoft.App/jobs@2024-03-01' = {
       containers: [
         {
           name: 'ndr-poller'
-          image: image
+          image: apiImage
           command: [
             'python'
             'ndr_poller.py'
@@ -254,7 +352,7 @@ resource reminderWorker 'Microsoft.App/jobs@2024-03-01' = {
       containers: [
         {
           name: 'reminders'
-          image: image
+          image: apiImage
           command: [
             'python'
             'reminder_worker.py'
@@ -277,3 +375,5 @@ resource reminderWorker 'Microsoft.App/jobs@2024-03-01' = {
 
 output appName string = api.name
 output appFqdn string = api.properties.configuration.ingress.fqdn
+output opsFrontendName string = opsFrontend.name
+output opsFrontendFqdn string = opsFrontend.properties.configuration.ingress.fqdn

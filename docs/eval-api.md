@@ -37,8 +37,10 @@ expose them as a public customer channel. They are disabled unless
 The customer web chat is served at `/chat`; the signed token is supplied as a
 bearer token and is not placed in the URL path or query string. Ops routes are
 available under `/ops/*` and require `OPS_USERNAME` and a strong
-`OPS_PASSWORD`. The Ops console can create signed links, but an operator must
-manually send the link to the customer; no WhatsApp/SMS provider is connected.
+`OPS_PASSWORD`. The Reflex console is a separate container that calls those
+routes server-side and does not send its API credentials to the browser. The
+Ops console can create signed links, but an operator must manually send the
+link to the customer; no WhatsApp/SMS provider is connected.
 The reminder worker records one reminder in the chat store but does not deliver
 it to an external channel.
 

@@ -1,0 +1,39 @@
+name: Deploy pilot to Azure
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_sql_free_tier:
+        description: Confirm SQL free-tier eligibility, region capacity, and the USD 10/month cost review
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: dellivery-pilot-azure-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ inputs.confirm_sql_free_tier && github.ref == 'refs/heads/master' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: pilot-production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy SQL, API, Reflex UI, and scheduled jobs
+        shell: pwsh
+        run: .\deploy.ps1 -Apply -ConfirmAzureSqlFreeTier -MonthlyCostTargetUsd 10
+      - name: Sign out of Azure
+        if: always()
+        shell: pwsh
+        run: az logout

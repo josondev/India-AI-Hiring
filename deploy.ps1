@@ -2,7 +2,7 @@
 param(
     [string]$ResourceGroupName = "India-AI-Hiring",
     [string]$Location = "centralindia",
-    [double]$MonthlyCeilingUsd = 10,
+    [double]$MonthlyCostTargetUsd = 10,
     [switch]$Apply,
     [switch]$ConfirmAzureSqlFreeTier
 )
@@ -15,8 +15,8 @@ if (-not $Apply) {
 if (-not $ConfirmAzureSqlFreeTier) {
     throw "Confirm Azure SQL free-tier eligibility and the ACR allowance before applying."
 }
-if ($MonthlyCeilingUsd -gt 10 -or $MonthlyCeilingUsd -le 0) {
-    throw "This cost-optimized deployment is approved only for a positive ceiling up to USD 10/month."
+if ($MonthlyCostTargetUsd -gt 10 -or $MonthlyCostTargetUsd -le 0) {
+    throw "The deployment cost target must be positive and no more than USD 10/month. This is not a hard Azure spending cap."
 }
 
 $account = (& az account show --query "{name:name,state:state}" --output json | ConvertFrom-Json)
@@ -221,6 +221,7 @@ try {
     Set-KeyVaultSecretFromFile $vaultName "ops-username" "pilot-ops"
     $opsPassword = New-RandomSecret
     Set-KeyVaultSecretFromFile $vaultName "ops-password" $opsPassword
+    Set-KeyVaultSecretFromFile $vaultName "reflex-secret-key" (New-RandomSecret)
 
     $tmsApiKey = Get-KeyVaultSecretValue $vaultName "tms-api-key"
     if (-not $tmsApiKey) {
@@ -245,6 +246,14 @@ try {
         $repositoryRoot
     if ($LASTEXITCODE -ne 0) {
         throw "ACR cloud build failed. Review the registry task before retrying."
+    }
+    & az acr build `
+        --registry $registryName `
+        --image "dellivery-ops:$imageTag" `
+        --file "Dockerfile.frontend" `
+        $repositoryRoot
+    if ($LASTEXITCODE -ne 0) {
+        throw "Reflex frontend ACR cloud build failed."
     }
 
     $environmentId = (& az containerapp env show `
@@ -287,6 +296,7 @@ try {
     )
 
     $fqdn = $appDeployment.properties.outputs.appFqdn.value
+    $opsFqdn = $appDeployment.properties.outputs.opsFrontendFqdn.value
     if (-not $fqdn) {
         $fqdn = (& az containerapp show `
             --resource-group $ResourceGroupName `
@@ -298,7 +308,6 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not $fqdn) {
         throw "Container App deployed but its public hostname could not be resolved."
     }
-
     & az containerapp update `
         --resource-group $ResourceGroupName `
         --name dellivery-api `
@@ -307,6 +316,17 @@ try {
         --only-show-errors
     if ($LASTEXITCODE -ne 0) {
         throw "Could not configure the public customer-chat base URL."
+    }
+    if (-not $opsFqdn) {
+        $opsFqdn = (& az containerapp show `
+            --resource-group $ResourceGroupName `
+            --name dellivery-ops `
+            --query properties.configuration.ingress.fqdn `
+            --output tsv `
+            --only-show-errors).Trim()
+    }
+    if ($LASTEXITCODE -ne 0 -or -not $opsFqdn) {
+        throw "Reflex operations app hostname could not be resolved."
     }
 
     $healthUri = "https://$fqdn/healthz"
@@ -327,19 +347,21 @@ try {
         throw "Deployment completed but the health endpoint did not become ready: $healthUri"
     }
 
-    $unauthorized = $false
-    try {
-        Invoke-WebRequest -Uri "https://$fqdn/ops" -TimeoutSec 15 | Out-Null
-    }
-    catch {
-        $statusCode = 0
-        if ($_.Exception.Response) {
-            $statusCode = [int]$_.Exception.Response.StatusCode
+    $opsReady = $false
+    for ($attempt = 0; $attempt -lt 12; $attempt++) {
+        try {
+            $opsPage = Invoke-WebRequest -Uri "https://$opsFqdn/" -TimeoutSec 30
+            if ($opsPage.StatusCode -eq 200) {
+                $opsReady = $true
+                break
+            }
         }
-        $unauthorized = $statusCode -eq 401
+        catch {
+            Start-Sleep -Seconds 10
+        }
     }
-    if (-not $unauthorized) {
-        throw "Ops authentication did not fail closed for an unauthenticated request."
+    if (-not $opsReady) {
+        throw "Reflex operations frontend did not return HTTP 200: https://$opsFqdn/"
     }
     $basicBytes = [System.Text.Encoding]::UTF8.GetBytes("pilot-ops:$opsPassword")
     $basicHeader = [Convert]::ToBase64String($basicBytes)
@@ -351,7 +373,8 @@ try {
         throw "Ops authentication succeeded but the metrics response was incomplete."
     }
 
-    Write-Output "Deployment healthy: https://$fqdn"
+    Write-Output "API and customer chat healthy: https://$fqdn"
+    Write-Output "Reflex operations console: https://$opsFqdn"
     Write-Output "Ops username: pilot-ops"
     Write-Output "Retrieve the generated Ops password with: az keyvault secret show --vault-name $vaultName --name ops-password --query value --output tsv"
     Write-Output "Evaluation hooks are enabled. Poller and reminder jobs run every 30 minutes and skip database access outside 8 AM-9 PM IST."

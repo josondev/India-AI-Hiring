@@ -53,11 +53,39 @@ After confirming the SQL free-tier option, regional capacity, ACR allowance,
 and expected costs in the subscription, deploy from the repository root with
 `.\deploy.ps1 -Apply -ConfirmAzureSqlFreeTier`. The script uses the dedicated
 `India-AI-Hiring` resource group, generates application secrets into temporary
-files that it removes, and stores the database URL in Key Vault. It enables the
-required evaluation hooks and verifies the API health endpoint and
-unauthenticated Ops rejection. The single ACR cloud build may have a small
-one-time task charge; no local Docker installation is needed. The script does
-not create Service Bus resources.
+files that it removes, builds the API and Reflex Ops containers separately in
+ACR, and stores secrets in Key Vault. The API/customer chat and Reflex console
+run as separate scale-to-zero Container Apps. The Reflex server calls the
+authenticated Ops API server-to-server; the browser never receives the API
+Basic-auth credentials. The script checks the API health endpoint, the Ops API
+authentication, and the Reflex page. The ACR cloud builds may have one-time
+task charges; no local Docker installation is needed. The script does not
+create Service Bus resources.
+
+## GitHub Actions and cost bounds
+
+`.github/workflows/ci.yml` runs unit tests and the offline replay, compiles both
+Bicep templates, validates the PowerShell deployment script, and builds both
+container images on pull requests and pushes to `master`. The manual
+`.github/workflows/deploy-azure.yml` job uses OIDC and is protected by the
+GitHub `pilot-production` environment. Configure the environment reviewers
+and repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and
+`AZURE_SUBSCRIPTION_ID`; create an Azure federated credential with subject
+`repo:josondev/India-AI-Hiring:environment:pilot-production`. A human must
+explicitly confirm SQL free-tier eligibility/capacity and the USD 10/month
+review to dispatch the deployment. CI does not deploy on every push.
+
+The Azure templates set both Container Apps to zero minimum and one maximum
+replica, allocate each container 0.25 vCPU/0.5 GiB, and serialize scheduled
+jobs to one replica with a five-minute timeout. Azure SQL is capped at 32 GB
+and pauses at its monthly free compute limit; Log Analytics ingestion is capped
+at 0.1 GB/day. These limit application scale and specific service consumption,
+not the total invoice. Azure Cost Management budgets only send delayed alerts;
+they do not stop usage. Student credit spending limits, when enabled, cap
+eligible credit exhaustion at the remaining credit balance, not at USD 10, and
+can suspend the subscription. Confirm the subscription's spending-limit state
+and use budget alerts before any deployment; do not treat them as a hard
+monthly dollar ceiling.
 
 Create a Service Bus queue with duplicate detection enabled and grant the API
 identity **Azure Service Bus Data Sender** and the worker identity **Azure
@@ -92,16 +120,18 @@ workflow store before starting a conversation. This is bounded polling, not a
 full history scan. TMS webhook registration is supported by the client, but a
 webhook receiver is not yet implemented; polling is the current ingestion path.
 
-The customer chat is a signed-link web page. The Ops console can create a
+The customer chat is a signed-link web page served by the API container. The
+separate Reflex Ops console can create a
 seven-day link, but an operator must currently send it to the customer through
 an external channel. The scheduled reminder worker adds one reminder to the
 conversation timeline/store; it does not send a WhatsApp, SMS, or push message.
 Do not count link creation or a stored reminder as customer contact.
 
 `/ops/*` uses separately configured HTTP Basic credentials and fails closed if
-they are missing. Use HTTPS at the ingress and keep those credentials in Key
-Vault. The public `/chat` page only exposes a conversation after validating its
-signed bearer token.
+they are missing. The Reflex container authenticates operators before making
+server-side requests to these routes. Use HTTPS at the ingress and keep
+credentials in Key Vault. The public `/chat` page only exposes a conversation
+after validating its signed bearer token.
 
 ## Safety and scope
 
