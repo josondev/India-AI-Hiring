@@ -151,7 +151,6 @@ resource sqlDatabase 'Microsoft.Sql/servers/databases@2023-08-01' = {
     capacity: 2
   }
   properties: {
-    autoPauseDelay: 15
     createMode: 'Default'
     freeLimitExhaustionBehavior: 'AutoPause'
     maxSizeBytes: 34359738368

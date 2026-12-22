@@ -28,16 +28,17 @@ ACR allowance and Container Apps free grants. Application hosting, Key Vault
 operations, logs, and usage beyond other free grants can still incur charges.
 
 SQL connections disable both the driver's pool and SQLAlchemy's `NullPool` so
-closed requests do not leave pooled connections open and prevent the database's
-15-minute idle auto-pause. The poller and reminder jobs run every 30 minutes
-but skip database access outside 8 AM-9 PM IST. At the minimum 0.5 vCore, 26
-scheduled activity windows per day
-could consume about 58,500 vCore-seconds in five days if each window keeps the
-database active for the full 15-minute auto-pause interval. API traffic, cold
-starts, and scaling can increase consumption, so this is not a guaranteed
-five-day budget. Monitor Azure SQL's **Free amount remaining** metric. If the
-free limit is exhausted, the database pauses and the app becomes unavailable
-until the monthly reset.
+closed requests do not leave pooled connections open. Azure's default idle
+auto-pause delay for General Purpose serverless SQL is 60 minutes; the free
+database offer rejects a custom idle-pause delay, so the template leaves it
+unset. The poller and reminder jobs run every 30 minutes during 8 AM-9 PM IST
+and skip database access outside that window. Their regular activity can keep
+the database awake for much of the 13-hour window. At the minimum 0.5 vCore,
+13 active hours/day is about 23,400 vCore-seconds/day, or 117,000 in five days,
+which exceeds the 100,000 monthly free allowance. Actual use depends on job
+activity, but a full five-day always-on pilot is not guaranteed on this tier.
+Monitor Azure SQL's **Free amount remaining** metric closely; on exhaustion,
+AutoPause makes the database and app unavailable until the monthly reset.
 Container Apps should use consumption-only scaling with zero minimum replicas.
 The Container Apps environment sends platform logs to Log Analytics. The
 workspace daily cap is set to Azure's documented 0.023-GB minimum (about
