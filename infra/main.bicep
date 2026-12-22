@@ -18,6 +18,7 @@ var compactPrefix = toLower(replace(namePrefix, '-', ''))
 var registryName = take('${compactPrefix}${suffix}', 50)
 var vaultName = take('${compactPrefix}${suffix}', 24)
 var postgresName = take('${namePrefix}-pg-${suffix}', 63)
+var workspaceName = take('${namePrefix}-logs-${suffix}', 63)
 var environmentName = take('${namePrefix}-env-${suffix}', 60)
 var identityName = take('${namePrefix}-identity-${suffix}', 60)
 var acrPullRoleId = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
@@ -84,12 +85,35 @@ resource postgresDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@
   }
 }
 
+resource workspace 'Microsoft.OperationalInsights/workspaces@2022-10-01' = {
+  name: workspaceName
+  location: location
+  properties: {
+    features: {
+      enableLogAccessUsingOnlyResourcePermissions: true
+    }
+    publicNetworkAccessForIngestion: 'Enabled'
+    publicNetworkAccessForQuery: 'Enabled'
+    retentionInDays: 30
+    sku: {
+      name: 'PerGB2018'
+    }
+    workspaceCapping: {
+      dailyQuotaGb: json('0.1')
+    }
+  }
+}
+
 resource containerEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: environmentName
   location: location
   properties: {
     appLogsConfiguration: {
-      destination: 'none'
+      destination: 'log-analytics'
+      logAnalyticsConfiguration: {
+        customerId: workspace.properties.customerId
+        sharedKey: workspace.listKeys().primarySharedKey
+      }
     }
     vnetConfiguration: {
       infrastructureSubnetId: resourceId(

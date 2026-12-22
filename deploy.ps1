@@ -29,7 +29,25 @@ if ($LASTEXITCODE -ne 0) {
     throw "Could not check the target resource group."
 }
 if ($groupExists -eq "true") {
-    throw "Resource group '$ResourceGroupName' already exists. This script only deploys into a new dedicated group."
+    $groupProject = (& az group show `
+        --name $ResourceGroupName `
+        --query "tags.project" `
+        --output tsv `
+        --only-show-errors).Trim()
+    if ($LASTEXITCODE -ne 0 -or $groupProject -ne "dellivery-ndr-pilot") {
+        throw "Resource group '$ResourceGroupName' exists but is not tagged for this pilot."
+    }
+    $existingResources = (& az resource list `
+        --resource-group $ResourceGroupName `
+        --query "[].id" `
+        --output json `
+        --only-show-errors | ConvertFrom-Json)
+    if (
+        $LASTEXITCODE -ne 0 -or
+        ($null -ne $existingResources -and @($existingResources).Count -gt 0)
+    ) {
+        throw "The dedicated resource group contains resources; refusing to overwrite them."
+    }
 }
 
 $repositoryRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -134,14 +152,16 @@ $parameterJson = @{
 )
 
 try {
-    & az group create `
-        --name $ResourceGroupName `
-        --location $Location `
-        --tags project=dellivery-ndr-pilot studentFreeTier=confirmed `
-        --output none `
-        --only-show-errors
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not create the dedicated resource group."
+    if ($groupExists -ne "true") {
+        & az group create `
+            --name $ResourceGroupName `
+            --location $Location `
+            --tags project=dellivery-ndr-pilot studentFreeTier=confirmed `
+            --output none `
+            --only-show-errors
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not create the dedicated resource group."
+        }
     }
 
     & az deployment group what-if `

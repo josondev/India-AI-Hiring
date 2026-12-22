@@ -22,12 +22,15 @@ Microsoft's offer page lists these as 12-month amounts for eligible new Azure
 customers; the account's eligibility and remaining free period have not been
 verified.
 Container Apps should use consumption-only scaling with zero minimum replicas.
-The Container Apps environment sends no platform logs to Log Analytics, avoiding
-an open-ended ingestion charge; operational conversation history remains in
-the database timeline. This trades centralized platform-log retention for cost.
-Key Vault, private DNS queries, and any usage above free quotas can still incur
-charges. Free amounts expire, and Azure budgets notify but do not hard-stop
-spending, so re-check costs before deployment and before the free period ends.
+The Container Apps environment sends platform logs to Log Analytics with a
+0.1-GB/day ingestion cap (at most about 3 GB/month). Microsoft's Azure Monitor
+pricing page lists the first 5 GB/month per billing account as free; this
+depends on other services sharing that account allowance. If the daily cap is
+hit, further ingestion pauses for the day. Operational conversation history
+remains in the database timeline. Key Vault, private DNS queries, ACR build
+tasks, and usage above free quotas can still incur charges. Free amounts
+expire, and Azure budgets notify but do not hard-stop spending, so re-check
+costs before deployment and before the free period ends.
 
 After confirming the free allowances in the subscription, deploy from the
 repository root with `.\deploy.ps1 -Apply -ConfirmStudentFreeTiers`. The script
