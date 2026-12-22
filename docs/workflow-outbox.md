@@ -77,16 +77,17 @@ can be billed. The manual
 `.github/workflows/deploy-azure.yml` job uses OIDC and is protected by the
 GitHub `pilot-production` environment. Configure the environment reviewers
 and repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and
-`AZURE_SUBSCRIPTION_ID`; create an Azure federated credential with subject
-`repo:josondev/India-AI-Hiring:environment:pilot-production`. A human must
-explicitly confirm SQL free-tier eligibility/capacity and the USD 10/month
-review to dispatch the deployment. CI does not deploy on every push.
+`AZURE_SUBSCRIPTION_ID`; create an Azure federated credential matching the
+exact subject GitHub presents for this repository and environment. GitHub may
+use immutable owner/repository IDs in that subject. A human must explicitly
+confirm SQL free-tier eligibility/capacity and the USD 10/month cost review to
+dispatch the deployment. CI does not deploy on every push.
 
 The Azure templates set both Container Apps to zero minimum and one maximum
 replica, allocate each container 0.25 vCPU/0.5 GiB, and serialize scheduled
 jobs to one replica with a five-minute timeout. Azure SQL is capped at 32 GB
 and pauses at its monthly free compute limit; Log Analytics ingestion is capped
-at 0.1 GB/day. These limit application scale and specific service consumption,
+at 0.023 GB/day. These limit application scale and specific service consumption,
 not the total invoice. Azure Cost Management budgets only send delayed alerts;
 they do not stop usage. Student credit spending limits, when enabled, cap
 eligible credit exhaustion at the remaining credit balance, not at USD 10, and
