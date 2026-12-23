@@ -13,13 +13,13 @@ param containerEnvironmentId string
 @description('User-assigned identity resource ID with Key Vault and ACR access.')
 param appIdentityId string
 
-@description('Key Vault name created by the base deployment.')
-param vaultName string
+@description('Explicit public-cloud Key Vault URI from the base vault.')
+param keyVaultUri string
 
 @description('Container App name.')
 param appName string = 'dellivery-api'
 
-var vaultUri = 'https://${vaultName}.${environment().suffixes.keyvaultDns}'
+var vaultUri = keyVaultUri
 var apiImage = '${registryServer}/dellivery-api:${imageTag}'
 var opsImage = '${registryServer}/dellivery-ops:${imageTag}'
 var keyVaultSecrets = [

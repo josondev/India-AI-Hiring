@@ -219,6 +219,15 @@ try {
     $registryName = $outputs.registryName.value
     $registryServer = $outputs.registryLoginServer.value
     $vaultName = $outputs.vaultName.value
+    $keyVaultUri = (& az keyvault show `
+        --name $vaultName `
+        --resource-group $ResourceGroupName `
+        --query properties.vaultUri `
+        --output tsv `
+        --only-show-errors).Trim().TrimEnd("/")
+    if ($LASTEXITCODE -ne 0 -or -not $keyVaultUri) {
+        throw "Could not resolve the recovered Key Vault's public-cloud URI."
+    }
     $containerEnvironmentName = $outputs.containerEnvironmentName.value
     $identityId = $outputs.appIdentityId.value
 
@@ -313,7 +322,7 @@ try {
             "imageTag=$imageTag" `
             "containerEnvironmentId=$environmentId" `
             "appIdentityId=$identityId" `
-            "vaultName=$vaultName" `
+            "keyVaultUri=$keyVaultUri" `
         --only-show-errors
     if ($LASTEXITCODE -ne 0) {
         throw "App deployment what-if failed."
@@ -329,7 +338,7 @@ try {
         "imageTag=$imageTag",
         "containerEnvironmentId=$environmentId",
         "appIdentityId=$identityId",
-        "vaultName=$vaultName",
+        "keyVaultUri=$keyVaultUri",
         "--output", "json",
         "--only-show-errors"
     )
