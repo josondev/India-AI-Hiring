@@ -229,18 +229,6 @@ resource opsFrontend 'Microsoft.App/containerApps@2024-03-01' = {
               secretRef: 'reflex-secret-key'
             }
           ]
-          probes: [
-            {
-              type: 'Readiness'
-              httpGet: {
-                path: '/'
-                port: 3000
-                scheme: 'HTTP'
-              }
-              initialDelaySeconds: 30
-              periodSeconds: 30
-            }
-          ]
         }
       ]
       scale: {
