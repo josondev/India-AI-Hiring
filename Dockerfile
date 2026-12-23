@@ -5,6 +5,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        libatomic1 \
+        libcap2 \
+        libgssapi-krb5-2 \
+        libicu72 \
+        libltdl7 \
+        libssl3 \
+        libunwind8 \
+        unixodbc \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir -r requirements.txt
