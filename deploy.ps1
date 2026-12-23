@@ -256,17 +256,43 @@ try {
         --registry $registryName `
         --image "dellivery-api:$imageTag" `
         --file "Dockerfile" `
+        --no-logs `
+        --no-format `
+        --output none `
+        --only-show-errors `
         $repositoryRoot
     if ($LASTEXITCODE -ne 0) {
         throw "ACR cloud build failed. Review the registry task before retrying."
+    }
+    $apiTag = (& az acr repository show-tags `
+        --name $registryName `
+        --repository "dellivery-api" `
+        --query "[?@=='$imageTag'] | [0]" `
+        --output tsv `
+        --only-show-errors).Trim()
+    if ($LASTEXITCODE -ne 0 -or $apiTag -ne $imageTag) {
+        throw "ACR API image tag '$imageTag' was not published."
     }
     & az acr build `
         --registry $registryName `
         --image "dellivery-ops:$imageTag" `
         --file "Dockerfile.frontend" `
+        --no-logs `
+        --no-format `
+        --output none `
+        --only-show-errors `
         $repositoryRoot
     if ($LASTEXITCODE -ne 0) {
         throw "Reflex frontend ACR cloud build failed."
+    }
+    $opsTag = (& az acr repository show-tags `
+        --name $registryName `
+        --repository "dellivery-ops" `
+        --query "[?@=='$imageTag'] | [0]" `
+        --output tsv `
+        --only-show-errors).Trim()
+    if ($LASTEXITCODE -ne 0 -or $opsTag -ne $imageTag) {
+        throw "ACR Reflex image tag '$imageTag' was not published."
     }
 
     $environmentId = (& az containerapp env show `
