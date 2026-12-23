@@ -268,19 +268,35 @@ def metric_card(item: rx.Var[dict[str, str]]) -> rx.Component:
 def conversation_row(item: rx.Var[dict[str, str]]) -> rx.Component:
     return rx.button(
         rx.vstack(
-            rx.text(item["awb"], weight="bold"),
             rx.text(
-                item["brand"] + " · " + item["status"] + " · " + item["language"],
-                size="2",
+                item["awb"],
+                weight="bold",
+                line_height="1.4",
+                overflow_wrap="anywhere",
+            ),
+            rx.hstack(
+                rx.text(item["brand"], size="2", color="gray"),
+                rx.badge(item["status"], variant="soft"),
+                rx.badge(item["language"], variant="outline"),
+                wrap="wrap",
+                align="center",
+                spacing="2",
             ),
             rx.cond(item["requires_human"] == "True", rx.badge("Needs ops"), rx.fragment()),
             align="start",
+            spacing="2",
             width="100%",
         ),
         on_click=OpsState.select_conversation(item["id"]),
         variant="surface",
         width="100%",
         justify="start",
+        align="start",
+        height="auto",
+        min_height="4.5rem",
+        padding="0.85rem 1rem",
+        white_space="normal",
+        text_align="left",
     )
 
 

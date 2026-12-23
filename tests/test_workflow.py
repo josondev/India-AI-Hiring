@@ -4,6 +4,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import Unicode
+from sqlalchemy.dialects import mssql
+
 from outbox import OutboxDispatcher, ServiceBusMessage
 from outbox import OutboxWorker
 from schema import Address, Customer, NdrEvent
@@ -97,6 +100,14 @@ class WorkflowTests(unittest.TestCase):
             self.store.timeline(first.conversation_id)[0]["event"],
             "ndr_received",
         )
+
+    def test_hindi_and_tamil_messages_use_unicode_storage(self):
+        hindi = self.agent.start(make_ndr(language="hi", awb="HINDI-AWB"))
+        tamil = self.agent.start(make_ndr(language="ta", awb="TAMIL-AWB"))
+
+        self.assertIn("डिलीवरी", self.store.messages(hindi.conversation_id)[0]["text"])
+        self.assertIn("வழங்க", self.store.messages(tamil.conversation_id)[0]["text"])
+        self.assertEqual(Unicode().compile(dialect=mssql.dialect()), "NVARCHAR(max)")
 
     def test_reminder_deadline_pauses_outside_ist_business_hours(self):
         evening = datetime(2026, 12, 22, 20, 45, tzinfo=IST)

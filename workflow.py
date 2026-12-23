@@ -23,6 +23,7 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    Unicode,
     create_engine,
     event,
     inspect,
@@ -445,7 +446,7 @@ class WorkflowStore:
                 index=True,
             ),
             Column("direction", String(16), nullable=False),
-            Column("text", Text, nullable=False),
+            Column("text", Unicode(), nullable=False),
             Column("created_at", DateTime(timezone=True), nullable=False),
         )
         self._timeline = Table(
@@ -523,6 +524,43 @@ class WorkflowStore:
                 connection.exec_driver_sql(
                     f"ALTER TABLE conversations ADD COLUMN {column_name} {column_type}"
                 )
+        if self.engine.dialect.name == "mssql":
+            message_text_column = next(
+                (
+                    column
+                    for column in inspect(self.engine).get_columns("messages")
+                    if column["name"] == "text"
+                ),
+                None,
+            )
+            if (
+                message_text_column is not None
+                and "type" in message_text_column
+                and not isinstance(message_text_column["type"], Unicode)
+            ):
+                unicode_type = Unicode().compile(dialect=self.engine.dialect)
+                with self.engine.begin() as connection:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE messages ADD text_unicode {unicode_type} NULL"
+                    )
+                    connection.exec_driver_sql(
+                        "UPDATE messages SET text_unicode = CONVERT(NVARCHAR(max), text)"
+                    )
+                    connection.exec_driver_sql(
+                        "ALTER TABLE messages DROP COLUMN text"
+                    )
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE messages ADD text {unicode_type} NULL"
+                    )
+                    connection.exec_driver_sql(
+                        "UPDATE messages SET text = text_unicode"
+                    )
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE messages ALTER COLUMN text {unicode_type} NOT NULL"
+                    )
+                    connection.exec_driver_sql(
+                        "ALTER TABLE messages DROP COLUMN text_unicode"
+                    )
 
     def close(self) -> None:
         self.engine.dispose()
