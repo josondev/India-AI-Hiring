@@ -266,37 +266,42 @@ def metric_card(item: rx.Var[dict[str, str]]) -> rx.Component:
 
 
 def conversation_row(item: rx.Var[dict[str, str]]) -> rx.Component:
-    return rx.button(
+    return rx.box(
         rx.vstack(
             rx.text(
                 item["awb"],
                 weight="bold",
-                line_height="1.4",
+                size="3",
+                line_height="1.5",
                 overflow_wrap="anywhere",
+                width="100%",
             ),
-            rx.hstack(
+            rx.flex(
                 rx.text(item["brand"], size="2", color="gray"),
-                rx.badge(item["status"], variant="soft"),
-                rx.badge(item["language"], variant="outline"),
+                rx.badge(item["status"], variant="soft", size="1"),
+                rx.badge(item["language"], variant="outline", size="1"),
+                rx.cond(
+                    item["requires_human"] == "True",
+                    rx.badge("Needs ops", color_scheme="orange", size="1"),
+                    rx.fragment(),
+                ),
                 wrap="wrap",
+                gap="2",
                 align="center",
-                spacing="2",
+                width="100%",
             ),
-            rx.cond(item["requires_human"] == "True", rx.badge("Needs ops"), rx.fragment()),
             align="start",
-            spacing="2",
+            spacing="1",
             width="100%",
         ),
         on_click=OpsState.select_conversation(item["id"]),
-        variant="surface",
         width="100%",
-        justify="start",
-        align="start",
-        height="auto",
-        min_height="4.5rem",
-        padding="0.85rem 1rem",
-        white_space="normal",
-        text_align="left",
+        padding="0.75rem 1rem",
+        border_radius="var(--radius-2)",
+        border="1px solid var(--gray-a5)",
+        background="var(--gray-a2)",
+        cursor="pointer",
+        _hover={"background": "var(--gray-a4)"},
     )
 
 
@@ -464,7 +469,29 @@ def dashboard_view() -> rx.Component:
 
 
 def index() -> rx.Component:
-    return rx.cond(OpsState.authenticated, dashboard_view(), login_view())
+    return rx.fragment(
+        rx.el.link(
+            rel="preconnect",
+            href="https://fonts.googleapis.com",
+        ),
+        rx.el.link(
+            rel="preconnect",
+            href="https://fonts.gstatic.com",
+            crossorigin="",
+        ),
+        rx.el.link(
+            rel="stylesheet",
+            href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;700&family=Noto+Sans+Devanagari:wght@400;700&family=Noto+Sans+Tamil:wght@400;700&display=swap",
+        ),
+        rx.el.style(
+            """
+            body, .reflex-app, [class*="rt-"] {
+                font-family: 'Noto Sans', 'Noto Sans Devanagari', 'Noto Sans Tamil', sans-serif !important;
+            }
+            """
+        ),
+        rx.cond(OpsState.authenticated, dashboard_view(), login_view()),
+    )
 
 
 app = rx.App()
