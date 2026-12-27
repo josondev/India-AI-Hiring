@@ -23,7 +23,7 @@ RUN python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir -r requirements.txt
 
 COPY address_parser.py api.py chat_security.py credential_protection.py \
-     integrations.py ndr_poller.py outbox.py pii_guard.py rate_limiter.py \
+     integrations.py llm_phraser.py ndr_poller.py outbox.py pii_guard.py rate_limiter.py \
      reminder_worker.py schema.py tms_client.py web_pages.py workflow.py ./
 
 RUN useradd --create-home --uid 10001 appuser

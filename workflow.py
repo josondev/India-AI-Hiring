@@ -36,6 +36,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool, StaticPool
 
 from address_parser import AddressFields, AddressParser
+from pii_guard import PiiMasker
 from schema import NdrEvent
 from tms_client import TmsClient, TmsClientError
 
@@ -1582,11 +1583,57 @@ class ConversationAgent:
         *,
         clock: Callable[[], datetime] | None = None,
         address_parser: AddressParser | None = None,
+        llm_phraser: Any | None = None,
     ) -> None:
         self.store = store
         self.tms_client = tms_client
         self.clock = clock or (lambda: datetime.now(IST))
         self.address_parser = address_parser or AddressParser()
+        self._phraser = llm_phraser  # LlmPhraser instance or None
+        self._pii_masker = PiiMasker()
+
+    # ------------------------------------------------------------------
+    # LLM helpers — both degrade silently to the raw template when the
+    # phraser is absent, disabled, or raises an exception.
+    # ------------------------------------------------------------------
+
+    def _phrase(
+        self,
+        reply: str,
+        conversation: "ConversationRecord",
+        *,
+        customer_text: str | None = None,
+        address_fields: "AddressFields | None" = None,
+    ) -> str:
+        """Return an LLM-rephrased version of *reply*, or *reply* unchanged."""
+        if self._phraser is None or not self._phraser.enabled:
+            return reply
+        masked: str | None = None
+        if customer_text:
+            masked = self._pii_masker.mask_for_model(
+                customer_text,
+                address_fields=address_fields,
+                address_expected=address_fields is not None,
+            )
+        return self._phraser.phrase(reply, conversation.language, masked_customer_text=masked)
+
+    def _clarify(
+        self,
+        customer_text: str,
+        conversation: "ConversationRecord",
+        fallback_reply: str,
+        *,
+        address_fields: "AddressFields | None" = None,
+    ) -> str:
+        """Return an LLM clarifying question for unmatched input, or *fallback_reply*."""
+        if self._phraser is None or not self._phraser.enabled:
+            return fallback_reply
+        masked = self._pii_masker.mask_for_model(
+            customer_text,
+            address_fields=address_fields,
+            address_expected=False,
+        )
+        return self._phraser.clarify(masked, conversation.language, fallback_text=fallback_reply)
 
     def start(
         self, ndr: NdrEvent, *, tms_key_ciphertext: str | None = None
@@ -1605,6 +1652,21 @@ class ConversationAgent:
         else:
             state = "awaiting_reattempt"
             message = template["unreachable"].format(brand=ndr.brand)
+        # Phrase the opening message; create a lightweight stand-in record for
+        # the helper since the conversation may not exist in the DB yet.
+        if self._phraser is not None and self._phraser.enabled:
+            from dataclasses import replace as _dc_replace  # noqa: PLC0415
+            _stub = ConversationRecord(
+                id="", ndr_id="", awb=ndr.awb, brand=ndr.brand,
+                reason_code=ndr.reason_code, language=language,
+                city=ndr.address.city, state=state,
+                status=ConversationStatus.ACTIVE, state_data={},
+                opted_out=False, requires_human=False, stop_ack_sent=False,
+                action_sequence=0, version=0, tms_key_ciphertext=None,
+                created_at=datetime.now(UTC), reminder_due_at=None,
+                reminder_sent_at=None,
+            )
+            message = self._phrase(message, _stub)
         record, created = self.store.create_conversation(
             ndr,
             language,
@@ -1768,7 +1830,7 @@ class ConversationAgent:
             if _is_no(text):
                 return self._handle_reattempt(conversation, text, template)
 
-        reply = template["redirect"]
+        reply = self._clarify(text, conversation, template["redirect"])
         self._save_turn(
             conversation,
             text,
@@ -1833,7 +1895,9 @@ class ConversationAgent:
             try:
                 serviceability = self.tms_client.check_pincode(fields.pincode)
             except TmsClientError:
-                reply = template["pincode_check_failed"]
+                reply = self._phrase(
+                    template["pincode_check_failed"], conversation, customer_text=text
+                )
                 self._save_turn(
                     conversation,
                     text,
@@ -1846,7 +1910,9 @@ class ConversationAgent:
                 return AgentTurn(conversation.id, (reply,))
             if not serviceability.valid or not serviceability.serviceable:
                 state_data["address"]["pincode"] = None
-                reply = template["pincode_bad"]
+                reply = self._phrase(
+                    template["pincode_bad"], conversation, customer_text=text
+                )
                 self._save_turn(
                     conversation,
                     text,
@@ -1868,7 +1934,12 @@ class ConversationAgent:
                 missing.append("city")
             if not fields.pincode:
                 missing.append("6-digit pincode")
-            reply = template["address_missing"].format(fields=", ".join(missing))
+            reply = self._phrase(
+                template["address_missing"].format(fields=", ".join(missing)),
+                conversation,
+                customer_text=text,
+                address_fields=fields,
+            )
             self._save_turn(
                 conversation,
                 text,
@@ -1918,7 +1989,7 @@ class ConversationAgent:
         if slot is None:
             slot = data.get("reattempt_slot")
         if proposed_date is None:
-            reply = template["need_day"]
+            reply = self._phrase(template["need_day"], conversation, customer_text=text)
             self._save_turn(
                 conversation,
                 text,
@@ -1929,7 +2000,7 @@ class ConversationAgent:
             )
             return AgentTurn(conversation.id, (reply,))
         if proposed_date < today or proposed_date > today + timedelta(days=3) or proposed_date.weekday() == 6:
-            reply = template["invalid_slot"]
+            reply = self._phrase(template["invalid_slot"], conversation, customer_text=text)
             self._save_turn(
                 conversation,
                 text,
@@ -1942,7 +2013,7 @@ class ConversationAgent:
             return AgentTurn(conversation.id, (reply,))
         data["reattempt_date"] = proposed_date.isoformat()
         if slot not in {"morning", "afternoon", "evening"}:
-            reply = template["need_slot"]
+            reply = self._phrase(template["need_slot"], conversation, customer_text=text)
             self._save_turn(
                 conversation,
                 text,
@@ -1986,6 +2057,7 @@ class ConversationAgent:
             "payload": dict(payload),
         }
         reply = template[confirmation_key].format(**(format_values or {}))
+        reply = self._phrase(reply, conversation, customer_text=customer_text)
         events = (event,) if event else ()
         self._save_turn(
             conversation,
@@ -2007,7 +2079,7 @@ class ConversationAgent:
         data = dict(conversation.state_data)
         pending = data.get("pending_action")
         if not isinstance(pending, Mapping):
-            reply = template["redirect"]
+            reply = self._phrase(template["redirect"], conversation, customer_text=text)
             self._save_turn(
                 conversation,
                 text,
@@ -2047,7 +2119,7 @@ class ConversationAgent:
                 state = "awaiting_rto"
             else:
                 state = "awaiting_reattempt"
-            reply = template["no_change"]
+            reply = self._phrase(template["no_change"], conversation, customer_text=text)
             self._save_turn(
                 conversation,
                 text,
@@ -2058,7 +2130,7 @@ class ConversationAgent:
                 events=(("proposed_action_declined", {}),),
             )
             return AgentTurn(conversation.id, (reply,))
-        reply = template["redirect"]
+        reply = self._phrase(template["redirect"], conversation, customer_text=text)
         self._save_turn(
             conversation,
             text,

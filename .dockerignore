@@ -13,3 +13,6 @@ docs
 tests
 infra
 deploy.ps1
+ops_frontend/.web/node_modules
+ops_frontend/.web/build
+ops_frontend/__pycache__

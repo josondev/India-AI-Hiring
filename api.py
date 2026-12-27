@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from chat_security import ChatTokenSigner
 from credential_protection import TmsKeyProtector
+from llm_phraser import LlmPhraser
 from outbox import OutboxWorker
 from rate_limiter import DatabaseSlidingWindowRateLimiter
 from tms_client import (
@@ -161,6 +162,7 @@ def create_app(
     client_factory: TmsClientFactory | None = None,
     key_protector: TmsKeyProtector | None = None,
     worker_factory: WorkerFactory | None = None,
+    llm_phraser: LlmPhraser | None = None,
 ) -> FastAPI:
     enabled = _eval_enabled() if eval_enabled is None else eval_enabled
     workflow_store = store or WorkflowStore()
@@ -179,6 +181,9 @@ def create_app(
     make_worker = worker_factory or (
         lambda workflow_db, client: OutboxWorker(workflow_db, client)
     )
+    # Resolve LLM phraser: use the injected one (tests can pass None explicitly
+    # to stay deterministic), otherwise auto-detect from environment.
+    phraser: LlmPhraser | None = llm_phraser if llm_phraser is not None else LlmPhraser.from_environment()
     protector = key_protector
     if enabled and protector is None:
         protector = TmsKeyProtector.from_environment()
@@ -224,7 +229,7 @@ def create_app(
         except TmsClientError as error:
             return _tms_error_response(error)
         encrypted_key = protector.encrypt(tms_api_key)
-        agent = ConversationAgent(workflow_store, client)
+        agent = ConversationAgent(workflow_store, client, llm_phraser=phraser)
         turn = agent.start(ndr, tms_key_ciphertext=encrypted_key)
         return EvalStartResponse(
             conversation_id=turn.conversation_id,
@@ -245,7 +250,7 @@ def create_app(
             ) from error
         tms_key = _get_tms_key(conversation, protector)
         client = make_tms_client(tms_key)
-        agent = ConversationAgent(workflow_store, client)
+        agent = ConversationAgent(workflow_store, client, llm_phraser=phraser)
         try:
             turn = agent.handle_message(conversation_id, body.text)
         except TmsClientError as error:
@@ -348,7 +353,7 @@ def create_app(
             active_protector = protector
         tms_key = _get_tms_key(conversation, active_protector)
         client = make_tms_client(tms_key)
-        agent = ConversationAgent(workflow_store, client)
+        agent = ConversationAgent(workflow_store, client, llm_phraser=phraser)
         try:
             turn = agent.handle_message(conversation_id, text)
         except TmsClientError as error:
