@@ -1,5 +1,4 @@
 # Locally supplied pilot pack: keep source data and customer examples out of Git.
-/README.md
 /client_brief.md
 /kickoff_transcript.md
 /ndr_events.jsonl

@@ -60,7 +60,7 @@ class OpsState(rx.State):
             async with httpx.AsyncClient(
                 base_url=_api_url(),
                 auth=credentials,
-                timeout=httpx.Timeout(10.0),
+                timeout=httpx.Timeout(30.0),
             ) as client:
                 response = await client.request(method, path, **kwargs)
             if response.status_code == 401:
@@ -79,7 +79,7 @@ class OpsState(rx.State):
                 raise ValueError("The operations API returned an invalid response.")
             return payload
         except httpx.TimeoutException:
-            raise RuntimeError("The operations API timed out; please retry.") from None
+            raise RuntimeError("The operations API is warming up — please retry in a moment.") from None
         except httpx.HTTPStatusError as error:
             raise RuntimeError(
                 f"The operations API request failed ({error.response.status_code})."

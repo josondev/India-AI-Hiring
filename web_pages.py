@@ -7,15 +7,34 @@ CUSTOMER_CHAT_HTML = """<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Delivery support</title>
   <style>
-    body{font:16px system-ui,sans-serif;background:#f3f5f8;margin:0;color:#172033}
+    :root{
+      --bg:#f3f5f8;--surface:#ffffff;--border:#d9deea;
+      --text:#172033;--muted:#596579;
+      --bubble-agent:#edf1f8;--bubble-agent-text:#172033;
+      --bubble-customer:#1457c5;--bubble-customer-text:#ffffff;
+      --input-bg:#ffffff;--input-border:#aeb8c9;
+    }
+    @media(prefers-color-scheme:dark){
+      :root{
+        --bg:#0f1117;--surface:#1c1f26;--border:#2e3340;
+        --text:#e8ecf4;--muted:#8c95a8;
+        --bubble-agent:#262b35;--bubble-agent-text:#e8ecf4;
+        --bubble-customer:#1457c5;--bubble-customer-text:#ffffff;
+        --input-bg:#1c1f26;--input-border:#3a4050;
+      }
+    }
+    body{font:16px system-ui,sans-serif;background:var(--bg);margin:0;color:var(--text)}
     main{max-width:680px;margin:2rem auto;padding:1rem}
-    #messages{height:60vh;overflow:auto;background:white;border:1px solid #d9deea;border-radius:12px;padding:1rem}
-    .message{white-space:pre-wrap;overflow-wrap:anywhere;padding:.8rem;margin:.5rem 0;border-radius:10px;max-width:90%}
-    .agent,.ops{background:#edf1f8}.customer{background:#d9f6e8;margin-left:auto}
+    #messages{height:60vh;overflow-y:auto;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:1rem;display:flex;flex-direction:column;gap:.5rem}
+    .message{white-space:pre-wrap;overflow-wrap:anywhere;padding:.75rem 1rem;border-radius:12px;max-width:80%;line-height:1.5}
+    .agent,.ops{background:var(--bubble-agent);color:var(--bubble-agent-text);align-self:flex-start;border-bottom-left-radius:4px}
+    .customer{background:var(--bubble-customer);color:var(--bubble-customer-text);align-self:flex-end;border-bottom-right-radius:4px}
     form{display:flex;gap:.5rem;margin-top:.75rem}
-    input{flex:1;padding:.8rem;border:1px solid #aeb8c9;border-radius:8px;font:inherit}
-    button{padding:.75rem 1rem;border:0;border-radius:8px;background:#1457c5;color:white;font:inherit}
-    #status{min-height:1.5rem;color:#596579}
+    input{flex:1;padding:.8rem;border:1px solid var(--input-border);border-radius:8px;font:inherit;background:var(--input-bg);color:var(--text)}
+    input:focus{outline:2px solid #1457c5;border-color:#1457c5}
+    button{padding:.75rem 1rem;border:0;border-radius:8px;background:#1457c5;color:white;font:inherit;cursor:pointer}
+    button:disabled{opacity:.6;cursor:not-allowed}
+    #status{min-height:1.5rem;color:var(--muted);font-size:.9rem;margin-top:.4rem}
   </style>
 </head>
 <body>
@@ -38,6 +57,7 @@ CUSTOMER_CHAT_HTML = """<!doctype html>
   const seen = new Set();
   const headers = {Authorization: "Bearer " + token, "Content-Type": "application/json"};
   function append(items) {
+    let added = false;
     for (const item of items) {
       const key = item.created_at + ":" + item.direction + ":" + item.text;
       if (seen.has(key)) continue;
@@ -46,8 +66,9 @@ CUSTOMER_CHAT_HTML = """<!doctype html>
       bubble.textContent = item.text;
       messages.appendChild(bubble);
       seen.add(key);
+      added = true;
     }
-    messages.scrollTop = messages.scrollHeight;
+    if (added) messages.lastElementChild.scrollIntoView({behavior:"smooth", block:"end"});
   }
   async function refresh() {
     if (!token) { status.textContent = "This chat link is incomplete."; return; }
@@ -67,6 +88,7 @@ CUSTOMER_CHAT_HTML = """<!doctype html>
     const text = input.value.trim();
     if (!text) return;
     input.disabled = true;
+    status.textContent = "Sending…";
     try {
       const response = await fetch("/api/customer/messages", {
         method: "POST", headers, body: JSON.stringify({text})
