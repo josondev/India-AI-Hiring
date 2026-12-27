@@ -43,6 +43,8 @@ class OpsState(rx.State):
     selected_awb: str = ""
     selected_brand: str = ""
     selected_status: str = ""
+    selected_requires_human: bool = False
+    selected_opted_out: bool = False
     search: str = ""
     status_filter: str = ""
     language_filter: str = ""
@@ -64,6 +66,13 @@ class OpsState(rx.State):
             if response.status_code == 401:
                 self.authenticated = False
                 raise PermissionError("Operations sign-in expired. Please sign in again.")
+            if response.status_code == 409:
+                try:
+                    detail = response.json().get("detail")
+                except ValueError:
+                    detail = None
+                if isinstance(detail, str):
+                    raise RuntimeError(detail)
             response.raise_for_status()
             payload = response.json()
             if not isinstance(payload, dict):
@@ -106,6 +115,8 @@ class OpsState(rx.State):
         self.messages = []
         self.timeline = []
         self.selected_id = ""
+        self.selected_requires_human = False
+        self.selected_opted_out = False
         self.customer_link = ""
         self.reply_text = ""
         self.error = ""
@@ -194,6 +205,8 @@ class OpsState(rx.State):
             self.selected_awb = str(conversation["awb"])
             self.selected_brand = str(conversation["brand"])
             self.selected_status = str(conversation["status"])
+            self.selected_requires_human = bool(conversation["requires_human"])
+            self.selected_opted_out = bool(conversation["opted_out"])
             self.messages = [
                 {
                     "direction": str(item["direction"]),
@@ -267,12 +280,12 @@ def metric_card(item: rx.Var[dict[str, str]]) -> rx.Component:
 
 def conversation_row(item: rx.Var[dict[str, str]]) -> rx.Component:
     return rx.box(
-        rx.vstack(
+        rx.flex(
             rx.text(
                 item["awb"],
                 weight="bold",
                 size="3",
-                line_height="1.5",
+                line_height="1.4",
                 overflow_wrap="anywhere",
                 width="100%",
             ),
@@ -290,17 +303,22 @@ def conversation_row(item: rx.Var[dict[str, str]]) -> rx.Component:
                 align="center",
                 width="100%",
             ),
-            align="start",
-            spacing="1",
+            direction="column",
+            gap="0.5rem",
+            align="stretch",
             width="100%",
         ),
         on_click=OpsState.select_conversation(item["id"]),
         width="100%",
+        min_height="5rem",
         padding="0.75rem 1rem",
         border_radius="var(--radius-2)",
         border="1px solid var(--gray-a5)",
         background="var(--gray-a2)",
         cursor="pointer",
+        display="flex",
+        flex_direction="column",
+        justify_content="center",
         _hover={"background": "var(--gray-a4)"},
     )
 
@@ -376,16 +394,27 @@ def detail_view() -> rx.Component:
         ),
         rx.heading("Messages", size="4"),
         rx.foreach(OpsState.messages, message_row),
-        rx.hstack(
-            rx.input(
-                value=OpsState.reply_text,
-                on_change=OpsState.set_reply_text,
-                placeholder="Operator message",
-                max_length=4000,
-                width="100%",
+        rx.cond(
+            OpsState.selected_opted_out,
+            rx.callout("This customer has opted out. Do not send further messages.", color="orange"),
+            rx.cond(
+                OpsState.selected_requires_human,
+                rx.hstack(
+                    rx.input(
+                        value=OpsState.reply_text,
+                        on_change=OpsState.set_reply_text,
+                        placeholder="Operator message",
+                        max_length=4000,
+                        width="100%",
+                    ),
+                    rx.button("Send", on_click=OpsState.send_ops_message),
+                    width="100%",
+                ),
+                rx.callout(
+                    "Take over this conversation before sending an operator message.",
+                    color="blue",
+                ),
             ),
-            rx.button("Send", on_click=OpsState.send_ops_message),
-            width="100%",
         ),
         rx.heading("Timeline", size="4"),
         rx.foreach(OpsState.timeline, timeline_row),
