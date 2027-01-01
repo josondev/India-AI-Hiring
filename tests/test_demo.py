@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -72,6 +73,33 @@ class PublicDemoTests(unittest.TestCase):
         )
         with self.assertRaises(KeyError):
             self.store.get_conversation(listing.json()["conversations"][0]["id"])
+
+    def test_health_and_public_demo_do_not_initialize_the_primary_database(self):
+        with patch(
+            "api.WorkflowStore",
+            side_effect=AssertionError("The primary database should stay lazy."),
+        ):
+            app = create_app(
+                eval_enabled=False,
+                demo_enabled=True,
+                llm_phraser=self.phraser,
+            )
+            client = TestClient(app)
+            try:
+                self.assertEqual(client.get("/healthz").status_code, 200)
+                self.assertEqual(client.get("/demo").status_code, 200)
+                self.assertEqual(
+                    len(
+                        client.get("/api/demo/conversations").json()[
+                            "conversations"
+                        ]
+                    ),
+                    4,
+                )
+                self.assertIsNone(app.state.workflow_store)
+            finally:
+                for runtime, _last_access in app.state.demo_sessions.values():
+                    runtime.close()
 
     def test_demo_chat_uses_live_context_and_simulates_confirmed_action(self):
         listing = self.client.get("/api/demo/conversations").json()["conversations"]

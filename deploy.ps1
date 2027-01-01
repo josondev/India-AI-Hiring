@@ -4,7 +4,8 @@ param(
     [string]$Location = "centralindia",
     [double]$MonthlyCostTargetUsd = 10,
     [switch]$Apply,
-    [switch]$ConfirmAzureSqlFreeTier
+    [switch]$ConfirmAzureSqlFreeTier,
+    [switch]$ReapplyBaseInfrastructure
 )
 
 $ErrorActionPreference = "Stop"
@@ -197,24 +198,45 @@ try {
         }
     }
 
-    & az deployment group what-if `
+    $baseDeploymentJson = & az deployment group show `
         --resource-group $ResourceGroupName `
-        --template-file (Join-Path $repositoryRoot "infra\main.bicep") `
-        --parameters "@$parameterFile" `
-        --only-show-errors
-    if ($LASTEXITCODE -ne 0) {
-        throw "Base infrastructure what-if failed. No billable infrastructure was deployed."
+        --name "dellivery-base" `
+        --output json `
+        --only-show-errors 2>$null
+    $baseDeploymentExists = $LASTEXITCODE -eq 0 -and $baseDeploymentJson
+    $baseDeployment = $null
+    if ($baseDeploymentExists) {
+        $baseDeployment = $baseDeploymentJson | ConvertFrom-Json
     }
-
-    $baseDeployment = Invoke-AzJson @(
-        "deployment", "group", "create",
-        "--resource-group", $ResourceGroupName,
-        "--name", "dellivery-base",
-        "--template-file", (Join-Path $repositoryRoot "infra\main.bicep"),
-        "--parameters", "@$parameterFile",
-        "--output", "json",
-        "--only-show-errors"
+    $applyBaseInfrastructure = (
+        $ReapplyBaseInfrastructure -or
+        -not $baseDeploymentExists -or
+        $baseDeployment.properties.provisioningState -ne "Succeeded"
     )
+    if ($applyBaseInfrastructure) {
+        Write-Host "Applying base networking, registry, identity, Key Vault, and SQL infrastructure."
+        & az deployment group what-if `
+            --resource-group $ResourceGroupName `
+            --template-file (Join-Path $repositoryRoot "infra\main.bicep") `
+            --parameters "@$parameterFile" `
+            --only-show-errors
+        if ($LASTEXITCODE -ne 0) {
+            throw "Base infrastructure what-if failed. No billable infrastructure was deployed."
+        }
+
+        $baseDeployment = Invoke-AzJson @(
+            "deployment", "group", "create",
+            "--resource-group", $ResourceGroupName,
+            "--name", "dellivery-base",
+            "--template-file", (Join-Path $repositoryRoot "infra\main.bicep"),
+            "--parameters", "@$parameterFile",
+            "--output", "json",
+            "--only-show-errors"
+        )
+    }
+    else {
+        Write-Host "Reusing existing base infrastructure; code-only deployments skip SQL and networking updates."
+    }
     $outputs = $baseDeployment.properties.outputs
     $registryName = $outputs.registryName.value
     $registryServer = $outputs.registryLoginServer.value
@@ -231,36 +253,52 @@ try {
     $containerEnvironmentName = $outputs.containerEnvironmentName.value
     $identityId = $outputs.appIdentityId.value
 
-    $databasePassword = [uri]::EscapeDataString($sqlAdminPassword)
-    $databaseUrl = "mssql+mssqlpython://delliverysqladmin:$databasePassword@$($outputs.sqlServerHost.value):1433/dellivery?encrypt=yes"
-    Set-KeyVaultSecretFromFile $vaultName "database-url" $databaseUrl
-    $encryptionKey = Get-KeyVaultSecretValue $vaultName "tms-key-encryption-key"
-    if (-not $encryptionKey) {
-        $encryptionKey = New-FernetKey
-        Set-KeyVaultSecretFromFile $vaultName "tms-key-encryption-key" $encryptionKey
-    }
-    Set-KeyVaultSecretFromFile $vaultName "chat-link-signing-key" (New-RandomSecret)
-    Set-KeyVaultSecretFromFile $vaultName "ops-username" "pilot-ops"
-    $opsPassword = New-RandomSecret
-    Set-KeyVaultSecretFromFile $vaultName "ops-password" $opsPassword
-    Set-KeyVaultSecretFromFile $vaultName "reflex-secret-key" (New-RandomSecret)
-
-    $tmsApiKey = Get-KeyVaultSecretValue $vaultName "tms-api-key"
-    if (-not $tmsApiKey) {
-        $tenantResponse = Invoke-RestMethod `
-            -Uri "https://d2fx6o52qv8n2b.cloudfront.net/v1/sandbox/tenants" `
-            -Method Post `
-            -ContentType "application/json" `
-            -Body (@{ name = "India AI Hiring Pilot" } | ConvertTo-Json -Compress)
-        $tmsApiKey = $tenantResponse.api_key
-        if (-not $tmsApiKey) {
-            throw "Sandbox tenant creation did not return an API key."
+    if ($applyBaseInfrastructure) {
+        $databasePassword = [uri]::EscapeDataString($sqlAdminPassword)
+        $databaseUrl = "mssql+mssqlpython://delliverysqladmin:$databasePassword@$($outputs.sqlServerHost.value):1433/dellivery?encrypt=yes"
+        Set-KeyVaultSecretFromFile $vaultName "database-url" $databaseUrl
+        $encryptionKey = Get-KeyVaultSecretValue $vaultName "tms-key-encryption-key"
+        if (-not $encryptionKey) {
+            $encryptionKey = New-FernetKey
+            Set-KeyVaultSecretFromFile $vaultName "tms-key-encryption-key" $encryptionKey
         }
-        Set-KeyVaultSecretFromFile $vaultName "tms-api-key" $tmsApiKey
+        Set-KeyVaultSecretFromFile $vaultName "chat-link-signing-key" (New-RandomSecret)
+        Set-KeyVaultSecretFromFile $vaultName "ops-username" "pilot-ops"
+        $opsPassword = New-RandomSecret
+        Set-KeyVaultSecretFromFile $vaultName "ops-password" $opsPassword
+        Set-KeyVaultSecretFromFile $vaultName "reflex-secret-key" (New-RandomSecret)
+
+        $tmsApiKey = Get-KeyVaultSecretValue $vaultName "tms-api-key"
+        if (-not $tmsApiKey) {
+            $tenantResponse = Invoke-RestMethod `
+                -Uri "https://d2fx6o52qv8n2b.cloudfront.net/v1/sandbox/tenants" `
+                -Method Post `
+                -ContentType "application/json" `
+                -Body (@{ name = "India AI Hiring Pilot" } | ConvertTo-Json -Compress)
+            $tmsApiKey = $tenantResponse.api_key
+            if (-not $tmsApiKey) {
+                throw "Sandbox tenant creation did not return an API key."
+            }
+            Set-KeyVaultSecretFromFile $vaultName "tms-api-key" $tmsApiKey
+        }
+
+        Start-Sleep -Seconds 45
+    }
+    else {
+        $databaseUrl = Get-KeyVaultSecretValue $vaultName "database-url"
+        $opsPassword = Get-KeyVaultSecretValue $vaultName "ops-password"
+        $tmsApiKey = Get-KeyVaultSecretValue $vaultName "tms-api-key"
+        if (-not $databaseUrl -or -not $opsPassword -or -not $tmsApiKey) {
+            throw "Existing database, operations, or TMS secrets are missing; reapply base infrastructure after restoring them."
+        }
     }
 
-    Start-Sleep -Seconds 45
+    $groqApiKey = Get-KeyVaultSecretValue $vaultName "groq-api-key"
+    if (-not $groqApiKey) {
+        throw "The Key Vault secret 'groq-api-key' is missing; configure it before deploying the live demo."
+    }
 
+    Write-Host "Building API image in Azure Container Registry..."
     & az acr build `
         --registry $registryName `
         --image "dellivery-api:$imageTag" `
@@ -273,6 +311,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "ACR cloud build failed. Review the registry task before retrying."
     }
+    Write-Host "API image build completed."
     $apiTag = (& az acr repository show-tags `
         --name $registryName `
         --repository "dellivery-api" `
@@ -282,6 +321,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or $apiTag -ne $imageTag) {
         throw "ACR API image tag '$imageTag' was not published."
     }
+    Write-Host "Building operations frontend image in Azure Container Registry..."
     & az acr build `
         --registry $registryName `
         --image "dellivery-ops:$imageTag" `
@@ -294,6 +334,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Reflex frontend ACR cloud build failed."
     }
+    Write-Host "Operations frontend image build completed."
     $opsTag = (& az acr repository show-tags `
         --name $registryName `
         --repository "dellivery-ops" `
@@ -314,6 +355,7 @@ try {
         throw "Could not resolve the Container Apps environment resource ID."
     }
 
+    Write-Host "Checking and applying Container Apps and scheduled job changes..."
     & az deployment group what-if `
         --resource-group $ResourceGroupName `
         --template-file (Join-Path $repositoryRoot "infra\app.bicep") `
@@ -416,7 +458,7 @@ try {
     $metrics = Invoke-RestMethod `
         -Uri "https://$fqdn/ops/metrics" `
         -Headers @{ Authorization = "Basic $basicHeader" } `
-        -TimeoutSec 15
+        -TimeoutSec 120
     if ($null -eq $metrics.total_conversations) {
         throw "Ops authentication succeeded but the metrics response was incomplete."
     }

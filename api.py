@@ -183,7 +183,8 @@ def create_app(
     demo_enabled: bool | None = None,
 ) -> FastAPI:
     enabled = _eval_enabled() if eval_enabled is None else eval_enabled
-    workflow_store = store or WorkflowStore()
+    workflow_store = store
+    owns_workflow_store = store is None
     tms_base_url = os.environ.get(
         "TMS_API_BASE_URL", "https://d2fx6o52qv8n2b.cloudfront.net"
     )
@@ -192,7 +193,7 @@ def create_app(
             tms_base_url,
             api_key,
             limiter=DatabaseSlidingWindowRateLimiter(
-                workflow_store.engine, api_key
+                get_workflow_store().engine, api_key
             ),
         )
     )
@@ -209,6 +210,20 @@ def create_app(
     app = FastAPI(title="Dellivery NDR Rescue", docs_url=None, redoc_url=None)
     app.state.workflow_store = workflow_store
     app.state.eval_enabled = enabled
+    workflow_store_lock = threading.Lock()
+
+    def get_workflow_store() -> WorkflowStore:
+        nonlocal workflow_store
+        if workflow_store is None:
+            with workflow_store_lock:
+                if workflow_store is None:
+                    workflow_store = WorkflowStore()
+                    app.state.workflow_store = workflow_store
+        resolved_store = workflow_store
+        if resolved_store is None:
+            raise RuntimeError("The workflow store failed to initialize.")
+        return resolved_store
+
     demo_mode_enabled = (
         _demo_enabled() if demo_enabled is None else demo_enabled
     )
@@ -266,6 +281,8 @@ def create_app(
             for runtime, _last_access in demo_sessions.values():
                 runtime.close()
             demo_sessions.clear()
+        if owns_workflow_store and workflow_store is not None:
+            workflow_store.close()
 
     if demo_mode_enabled:
         @app.get("/demo", response_class=HTMLResponse)
@@ -387,7 +404,8 @@ def create_app(
         except TmsClientError as error:
             return _tms_error_response(error)
         encrypted_key = protector.encrypt(tms_api_key)
-        agent = ConversationAgent(workflow_store, client, llm_phraser=phraser)
+        store = get_workflow_store()
+        agent = ConversationAgent(store, client, llm_phraser=phraser)
         turn = agent.start(ndr, tms_key_ciphertext=encrypted_key)
         return EvalStartResponse(
             conversation_id=turn.conversation_id,
@@ -399,8 +417,9 @@ def create_app(
         response_model=EvalMessagesResponse,
     )
     def post_eval_message(conversation_id: str, body: EvalMessageRequest):
+        store = get_workflow_store()
         try:
-            conversation = workflow_store.get_conversation(conversation_id)
+            conversation = store.get_conversation(conversation_id)
         except KeyError as error:
             raise HTTPException(
                 status_code=404,
@@ -408,7 +427,7 @@ def create_app(
             ) from error
         tms_key = _get_tms_key(conversation, protector)
         client = make_tms_client(tms_key)
-        agent = ConversationAgent(workflow_store, client, llm_phraser=phraser)
+        agent = ConversationAgent(store, client, llm_phraser=phraser)
         try:
             turn = agent.handle_message(conversation_id, body.text)
         except TmsClientError as error:
@@ -425,7 +444,7 @@ def create_app(
         messages = list(turn.messages)
         if turn.action_queued:
             try:
-                result = make_worker(workflow_store, client).process_next(
+                result = make_worker(store, client).process_next(
                     conversation_id=conversation_id
                 )
             except TmsClientError as error:
@@ -480,6 +499,7 @@ def create_app(
                 detail={"error": "customer_chat_token_required"},
                 headers={"WWW-Authenticate": "Bearer"},
             )
+        store = get_workflow_store()
         try:
             conversation_id = get_chat_signer().verify(token)
         except ValueError as error:
@@ -488,7 +508,7 @@ def create_app(
                 detail={"error": "customer_chat_token_invalid_or_expired"},
             ) from error
         try:
-            conversation = workflow_store.get_conversation(conversation_id)
+            conversation = store.get_conversation(conversation_id)
         except KeyError as error:
             raise HTTPException(
                 status_code=404,
@@ -499,6 +519,7 @@ def create_app(
     def process_customer_turn(
         conversation_id: str, conversation: ConversationRecord, text: str
     ) -> JSONResponse | EvalMessagesResponse:
+        store = get_workflow_store()
         if protector is None:
             key = os.environ.get("TMS_KEY_ENCRYPTION_KEY")
             if not key:
@@ -511,7 +532,7 @@ def create_app(
             active_protector = protector
         tms_key = _get_tms_key(conversation, active_protector)
         client = make_tms_client(tms_key)
-        agent = ConversationAgent(workflow_store, client, llm_phraser=phraser)
+        agent = ConversationAgent(store, client, llm_phraser=phraser)
         try:
             turn = agent.handle_message(conversation_id, text)
         except TmsClientError as error:
@@ -527,7 +548,7 @@ def create_app(
         messages = list(turn.messages)
         if turn.action_queued:
             try:
-                result = make_worker(workflow_store, client).process_next(
+                result = make_worker(store, client).process_next(
                     conversation_id=conversation_id
                 )
             except TmsClientError as error:
@@ -566,7 +587,7 @@ def create_app(
     def customer_conversation(request: Request):
         _, conversation = get_chat_conversation(request)
         return {
-            "messages": workflow_store.messages(conversation.id),
+            "messages": get_workflow_store().messages(conversation.id),
             "opted_out": conversation.opted_out,
         }
 
@@ -587,7 +608,7 @@ def create_app(
 
     @app.get("/ops/metrics")
     def ops_metrics(_username: str = Depends(_ops_user)):
-        return workflow_store.ops_metrics()
+        return get_workflow_store().ops_metrics()
 
     @app.get("/ops/conversations")
     def ops_conversations(
@@ -611,7 +632,7 @@ def create_app(
         if language and language not in {"en", "hi", "hinglish", "ta"}:
             raise HTTPException(status_code=422, detail="Invalid language filter")
         return {
-            "conversations": workflow_store.list_ops_conversations(
+            "conversations": get_workflow_store().list_ops_conversations(
                 status=status,
                 language=language,
                 reason_code=reason_code,
@@ -625,8 +646,9 @@ def create_app(
     def ops_conversation(
         conversation_id: str, _username: str = Depends(_ops_user)
     ):
+        store = get_workflow_store()
         try:
-            conversation = workflow_store.get_conversation(conversation_id)
+            conversation = store.get_conversation(conversation_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Conversation not found") from error
         return {
@@ -642,14 +664,14 @@ def create_app(
                 "opted_out": conversation.opted_out,
                 "created_at": conversation.created_at,
             },
-            "messages": workflow_store.messages(conversation_id),
-            "timeline": workflow_store.timeline(conversation_id),
+            "messages": store.messages(conversation_id),
+            "timeline": store.timeline(conversation_id),
         }
 
     @app.post("/ops/conversations/{conversation_id}/takeover")
     def ops_takeover(conversation_id: str, _username: str = Depends(_ops_user)):
         try:
-            conversation = workflow_store.take_over_conversation(conversation_id)
+            conversation = get_workflow_store().take_over_conversation(conversation_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Conversation not found") from error
         return {
@@ -665,7 +687,7 @@ def create_app(
         _username: str = Depends(_ops_user),
     ):
         try:
-            workflow_store.add_ops_message(conversation_id, body.text)
+            get_workflow_store().add_ops_message(conversation_id, body.text)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Conversation not found") from error
         except PermissionError as error:
@@ -685,13 +707,14 @@ def create_app(
                 status_code=503,
                 detail={"error": "public_base_url_not_configured"},
             )
+        store = get_workflow_store()
         try:
             signer = get_chat_signer()
-            conversation = workflow_store.get_conversation(conversation_id)
+            conversation = store.get_conversation(conversation_id)
             if conversation.opted_out:
                 raise PermissionError("customer opted out")
             token = signer.issue(conversation_id)
-            workflow_store.record_chat_link_issued(conversation_id)
+            store.record_chat_link_issued(conversation_id)
         except RuntimeError as error:
             raise HTTPException(
                 status_code=503, detail={"error": "customer_chat_not_configured"}
@@ -725,7 +748,7 @@ def create_app(
                 detail={"error": "reminder_worker_auth_required"},
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        sent = workflow_store.send_due_reminders()
+        sent = get_workflow_store().send_due_reminders()
         return {"reminders_queued": sent}
 
     if not enabled:

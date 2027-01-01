@@ -66,6 +66,20 @@ authentication, and the Reflex page. The ACR cloud builds may have one-time
 task charges; no local Docker installation is needed. The script does not
 create Service Bus resources.
 
+On subsequent code releases, the deployment reuses a successful
+`dellivery-base` deployment and skips the SQL/networking template, the 45-second
+database wait, and application-secret rotation. This keeps releases focused on
+the image build and Container Apps deployment. Pass
+`-ReapplyBaseInfrastructure` only for intentional infrastructure changes; that
+path reruns the infrastructure what-if and redeploys the base template.
+
+The API creates its SQL-backed workflow store only when a database-backed
+endpoint is first used, so `/healthz` and the isolated public demo can start
+without waiting for a paused SQL database. The authenticated Ops console does
+use SQL; its API request timeout allows up to 120 seconds for SQL to resume.
+Scale-to-zero app cold starts and SQL auto-pause are still cost-saving tradeoffs,
+not removed by this change.
+
 ## GitHub Actions and cost bounds
 
 `.github/workflows/ci.yml` runs unit tests and the offline replay, compiles both

@@ -208,7 +208,13 @@ The USD 10 value is a deployment review target, **not a hard spending cap**.
 Azure budgets are alerts; they do not stop charges. The free SQL tier may pause
 at its monthly compute limit and has no production SLA. Container Apps scale
 to zero, so the first request after inactivity may experience cold-start delay.
-See [deployment and cost assumptions](docs/workflow-outbox.md) before applying.
+The API health check and public demo do not wait for Azure SQL to resume; the
+authenticated Ops dashboard still needs SQL and may take up to about two
+minutes on its first request after a pause. A code-only deploy reuses a
+successful base deployment. Use `-ReapplyBaseInfrastructure` only when
+intentionally changing Azure infrastructure; it also regenerates several
+application secrets. See [deployment and cost assumptions](docs/workflow-outbox.md)
+before applying.
 
 The deploy script stores generated application secrets in Key Vault. The Ops
 username is `pilot-ops`; the generated password is not printed and must be

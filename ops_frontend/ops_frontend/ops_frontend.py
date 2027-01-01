@@ -60,7 +60,7 @@ class OpsState(rx.State):
             async with httpx.AsyncClient(
                 base_url=_api_url(),
                 auth=credentials,
-                timeout=httpx.Timeout(30.0),
+                timeout=httpx.Timeout(120.0, connect=10.0),
             ) as client:
                 response = await client.request(method, path, **kwargs)
             if response.status_code == 401:
