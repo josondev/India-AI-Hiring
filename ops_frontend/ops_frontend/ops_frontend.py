@@ -434,6 +434,11 @@ def dashboard_view() -> rx.Component:
             rx.hstack(
                 rx.heading("Dellivery operations", size="7"),
                 rx.spacer(),
+                rx.link(
+                    "Try public demo",
+                    href=_api_url() + "/demo",
+                    is_external=True,
+                ),
                 rx.button("Refresh", on_click=OpsState.load_dashboard),
                 rx.button("Sign out", on_click=OpsState.logout, variant="soft"),
                 width="100%",
