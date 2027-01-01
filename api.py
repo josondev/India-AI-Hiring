@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from chat_security import ChatTokenSigner
 from credential_protection import TmsKeyProtector
+from demo import DemoRuntime
 from llm_phraser import LlmPhraser
 from outbox import OutboxWorker
 from rate_limiter import DatabaseSlidingWindowRateLimiter
@@ -29,7 +30,12 @@ from workflow import (
     WorkflowStore,
     action_completion_message,
 )
-from web_pages import CUSTOMER_CHAT_HTML, OPS_CONSOLE_HTML
+from web_pages import (
+    CUSTOMER_CHAT_HTML,
+    DEMO_CHAT_HTML,
+    DEMO_CONSOLE_HTML,
+    OPS_CONSOLE_HTML,
+)
 
 
 _ops_basic = HTTPBasic(auto_error=False)
@@ -63,6 +69,14 @@ WorkerFactory = Callable[[WorkflowStore, TmsClient], OutboxWorker]
 
 def _eval_enabled() -> bool:
     return os.environ.get("ENABLE_EVAL_ENDPOINTS", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+def _demo_enabled() -> bool:
+    return os.environ.get("ENABLE_DEMO_MODE", "").strip().lower() in {
         "1",
         "true",
         "yes",
@@ -163,6 +177,7 @@ def create_app(
     key_protector: TmsKeyProtector | None = None,
     worker_factory: WorkerFactory | None = None,
     llm_phraser: LlmPhraser | None = None,
+    demo_enabled: bool | None = None,
 ) -> FastAPI:
     enabled = _eval_enabled() if eval_enabled is None else eval_enabled
     workflow_store = store or WorkflowStore()
@@ -191,10 +206,62 @@ def create_app(
     app = FastAPI(title="Dellivery NDR Rescue", docs_url=None, redoc_url=None)
     app.state.workflow_store = workflow_store
     app.state.eval_enabled = enabled
+    demo_runtime = DemoRuntime() if (
+        _demo_enabled() if demo_enabled is None else demo_enabled
+    ) else None
+    app.state.demo_runtime = demo_runtime
 
     @app.get("/healthz")
     def health():
         return {"status": "ok"}
+
+    if demo_runtime is not None:
+        @app.get("/demo", response_class=HTMLResponse)
+        def demo_console():
+            return HTMLResponse(
+                DEMO_CONSOLE_HTML,
+                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+            )
+
+        @app.get("/demo/chat/{conversation_id}", response_class=HTMLResponse)
+        def demo_customer_chat(conversation_id: str):
+            try:
+                demo_runtime.get_conversation(conversation_id)
+            except KeyError as error:
+                raise HTTPException(
+                    status_code=404, detail="Demo conversation not found"
+                ) from error
+            return HTMLResponse(
+                DEMO_CHAT_HTML,
+                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+            )
+
+        @app.get("/api/demo/conversations")
+        def demo_conversations():
+            return {"conversations": demo_runtime.list_conversations()}
+
+        @app.get("/api/demo/conversations/{conversation_id}")
+        def demo_conversation(conversation_id: str):
+            try:
+                return demo_runtime.get_conversation(conversation_id)
+            except KeyError as error:
+                raise HTTPException(
+                    status_code=404, detail="Demo conversation not found"
+                ) from error
+
+        @app.post("/api/demo/conversations/{conversation_id}/messages")
+        def demo_customer_message(
+            conversation_id: str, body: EvalMessageRequest
+        ):
+            try:
+                messages = demo_runtime.handle_message(conversation_id, body.text)
+            except KeyError as error:
+                raise HTTPException(
+                    status_code=404, detail="Demo conversation not found"
+                ) from error
+            except RuntimeError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+            return {"messages": messages}
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(

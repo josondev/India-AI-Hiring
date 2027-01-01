@@ -35,8 +35,14 @@ jobs:
             az bicep build --file infra/app.bicep --stdout > /dev/null
       - name: Install application and frontend dependencies
         run: python -m pip install -r requirements.txt -r ops_frontend/requirements.txt
+      - name: Install Playwright test dependencies
+        run: npm ci
+      - name: Install Chromium for browser tests
+        run: npx playwright install --with-deps chromium
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+      - name: Run public demo browser tests
+        run: npm run test:e2e
       - name: Replay labeled evaluation corpus
         run: |
           if [ -f sample_conversations.jsonl ]; then
@@ -46,6 +52,8 @@ jobs:
           fi
       - name: Compile Reflex production frontend
         working-directory: ops_frontend
+        env:
+          DELLIVERY_API_URL: https://dellivery-api.invalid
         run: python -m reflex export --frontend-only --env prod --no-zip
       - name: Validate deployment script syntax
         shell: pwsh

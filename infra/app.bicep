@@ -136,6 +136,10 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
               name: 'ENABLE_EVAL_ENDPOINTS'
               value: 'true'
             }
+            {
+              name: 'ENABLE_DEMO_MODE'
+              value: 'true'
+            }
           ]
           probes: [
             {

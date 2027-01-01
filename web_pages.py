@@ -109,6 +109,181 @@ CUSTOMER_CHAT_HTML = """<!doctype html>
 </body>
 </html>"""
 
+DEMO_CONSOLE_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dellivery interactive demo</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#10131a;--surface:#191e28;--border:#303849;--text:#edf1f8;--muted:#aab4c5;--accent:#4e91ff}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif}
+    main{max-width:1100px;margin:0 auto;padding:2rem 1.25rem}
+    header{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
+    h1{margin:.25rem 0}.notice{padding:1rem;border:1px solid #816619;border-radius:10px;background:#30280f;color:#ffe7a0;margin:1.25rem 0}
+    .layout{display:grid;grid-template-columns:minmax(260px,1fr) minmax(320px,1.5fr);gap:1rem}
+    section{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:1rem;min-width:0}
+    #conversations{display:grid;gap:.65rem;max-height:70vh;overflow:auto}
+    .conversation{width:100%;text-align:left;background:#202838;color:var(--text);border:1px solid #43516a;border-radius:9px;padding:.9rem;cursor:pointer;font:inherit}
+    .conversation:hover,.conversation:focus{border-color:var(--accent);outline:2px solid transparent}
+    .conversation strong,.conversation span{display:block;overflow-wrap:anywhere}.conversation span{font-size:.9rem;color:var(--muted);margin-top:.35rem}
+    .actions{display:flex;gap:.5rem;flex-wrap:wrap;margin:.75rem 0}
+    a,button{font:inherit}a.button,button{display:inline-block;background:var(--accent);color:#071525;border:0;border-radius:8px;padding:.65rem .9rem;text-decoration:none;cursor:pointer}
+    #messages{display:grid;gap:.5rem;max-height:50vh;overflow:auto}
+    .message{white-space:pre-wrap;overflow-wrap:anywhere;padding:.75rem .9rem;border-radius:10px;background:#263142}
+    .customer{background:#183c68;justify-self:end}
+    form{display:flex;gap:.5rem;margin-top:.75rem}
+    input{min-width:0;flex:1;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:.7rem;font:inherit}
+    #status{min-height:1.5rem;color:var(--muted)}
+    @media(max-width:720px){.layout{grid-template-columns:1fr}#conversations{max-height:42vh}}
+  </style>
+</head>
+<body>
+<main>
+  <header><h1>Dellivery NDR Rescue demo</h1><a href="/" class="button">Operator sign in</a></header>
+  <p>Explore sample delivery conversations in English, Hindi, Hinglish, and Tamil.</p>
+  <div class="notice"><strong>Isolated demo:</strong> these are synthetic shipments. Replies and TMS actions are simulated in temporary memory. No signup, customer contact, or real TMS write is involved.</div>
+  <div class="layout">
+    <section><h2>Sample conversations</h2><div id="conversations" aria-label="Sample conversations"></div></section>
+    <section><h2>Conversation preview</h2><div id="detail">Choose a sample to inspect its messages and open its customer chat.</div><p id="status" role="status"></p></section>
+  </div>
+</main>
+<script>
+(() => {
+  const list = document.getElementById("conversations");
+  const detail = document.getElementById("detail");
+  const status = document.getElementById("status");
+  const el = (tag, text, parent) => {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (parent) parent.appendChild(node);
+    return node;
+  };
+  async function request(url, options) {
+    const response = await fetch(url, options);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "Demo is temporarily unavailable.");
+    return data;
+  }
+  async function selectConversation(id) {
+    try {
+      const data = await request("/api/demo/conversations/" + encodeURIComponent(id));
+      detail.replaceChildren();
+      el("h3", data.conversation.awb + " · " + data.conversation.brand, detail);
+      el("p", "Reason: " + data.conversation.reason_code + " · Language: " + data.conversation.language, detail);
+      const actions = el("div", undefined, detail);
+      actions.className = "actions";
+      const link = el("a", "Open customer chat", actions);
+      link.className = "button";
+      link.href = "/demo/chat/" + encodeURIComponent(id);
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const messages = el("div", undefined, detail);
+      messages.id = "preview-messages";
+      for (const message of data.messages) {
+        const bubble = el("div", message.direction + ": " + message.text, messages);
+        bubble.className = "message";
+      }
+      status.textContent = "";
+    } catch (error) { status.textContent = error.message; }
+  }
+  request("/api/demo/conversations").then(data => {
+    for (const item of data.conversations) {
+      const button = el("button", undefined, list);
+      button.type = "button";
+      button.className = "conversation";
+      button.dataset.conversationId = item.id;
+      el("strong", item.awb + " · " + item.brand, button);
+      el("span", item.reason_code + " · " + item.language + " · " + item.status, button);
+      button.addEventListener("click", () => selectConversation(item.id));
+    }
+  }).catch(error => { status.textContent = error.message; });
+})();
+</script>
+</body>
+</html>"""
+
+DEMO_CHAT_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Try the customer chat · Dellivery demo</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#10131a;--surface:#191e28;--border:#303849;--text:#edf1f8;--muted:#aab4c5;--accent:#4e91ff}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif}
+    main{max-width:720px;margin:0 auto;padding:2rem 1.25rem}
+    .notice{padding:.8rem 1rem;border:1px solid #816619;border-radius:10px;background:#30280f;color:#ffe7a0}
+    #messages{height:55vh;min-height:300px;overflow:auto;display:flex;flex-direction:column;gap:.6rem;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:1rem}
+    .message{max-width:85%;white-space:pre-wrap;overflow-wrap:anywhere;padding:.75rem 1rem;border-radius:12px;line-height:1.5;background:#263142}
+    .agent,.ops{align-self:flex-start}.customer{align-self:flex-end;background:#183c68}
+    form{display:flex;gap:.5rem;margin-top:.8rem}
+    input{min-width:0;flex:1;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:.75rem;font:inherit}
+    button{background:var(--accent);color:#071525;border:0;border-radius:8px;padding:.7rem 1rem;font:inherit;cursor:pointer}
+    button:disabled,input:disabled{opacity:.6;cursor:not-allowed}
+    #status{min-height:1.5rem;color:var(--muted)}
+  </style>
+</head>
+<body>
+<main>
+  <h1>Customer chat preview</h1>
+  <p class="notice">Synthetic demo only. Your replies stay in temporary demo memory and all delivery actions are simulated.</p>
+  <div id="messages" role="log" aria-live="polite"></div>
+  <p id="status" role="status"></p>
+  <form id="reply-form"><input id="reply" aria-label="Your message" maxlength="4000" autocomplete="off" required><button type="submit">Send</button></form>
+</main>
+<script>
+(() => {
+  const id = decodeURIComponent(location.pathname.split("/").pop());
+  const messages = document.getElementById("messages");
+  const status = document.getElementById("status");
+  const input = document.getElementById("reply");
+  const seen = new Set();
+  function append(items) {
+    for (const item of items) {
+      const key = item.created_at + ":" + item.direction + ":" + item.text;
+      if (seen.has(key)) continue;
+      const bubble = document.createElement("div");
+      bubble.className = "message " + item.direction;
+      bubble.textContent = item.text;
+      messages.appendChild(bubble);
+      seen.add(key);
+    }
+    messages.scrollTop = messages.scrollHeight;
+  }
+  async function load() {
+    const response = await fetch("/api/demo/conversations/" + encodeURIComponent(id));
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "Demo conversation not found.");
+    document.title = "Chat for " + data.conversation.awb + " · Dellivery demo";
+    append(data.messages);
+  }
+  document.getElementById("reply-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    input.disabled = true;
+    status.textContent = "Sending demo reply…";
+    try {
+      const response = await fetch("/api/demo/conversations/" + encodeURIComponent(id) + "/messages", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text})
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Demo reply could not be sent.");
+      append([{direction:"customer",text,created_at:new Date().toISOString()}, ...data.messages]);
+      input.value = "";
+      status.textContent = "Demo only — no real delivery-system write was made.";
+    } catch (error) { status.textContent = error.message; }
+    finally { input.disabled = false; input.focus(); }
+  });
+  load().catch(error => { status.textContent = error.message; input.disabled = true; });
+})();
+</script>
+</body>
+</html>"""
+
 
 OPS_CONSOLE_HTML = """<!doctype html>
 <html lang="en">

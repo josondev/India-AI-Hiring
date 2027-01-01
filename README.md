@@ -25,12 +25,21 @@ shipment timelines, and gives operators a console for review and takeover.
 - Honors `STOP`, handles abusive or ambiguous exchanges safely, and does not
   promise refunds, discounts, or guaranteed delivery.
 
-The conversation policy is deterministic; **no LLM is called**. The customer
-chat is a web page, not WhatsApp/SMS/Telegram. An operator must share its
-signed link through an external channel. The scheduled reminder is recorded in
-the conversation store; it is not sent to a customer. “Contacted” and “rescued”
-are not measured unless an actual channel delivery and later delivery outcome
-are observed.
+Workflow decisions and allowed actions remain deterministic. An optional Groq
+LLM phrasing layer can reword approved replies; it does not choose actions, and
+the app works without `GROQ_API_KEY`. Customer text is PII-masked before it is
+sent to the phrasing layer. The customer chat is a web page, not
+WhatsApp/SMS/Telegram. An operator must share its signed link through an
+external channel. The scheduled reminder is recorded in the conversation
+store; it is not sent to a customer. “Contacted” and “rescued” are not measured
+unless an actual channel delivery and later delivery outcome are observed.
+
+The public **Try the interactive demo** path requires no signup. It presents
+synthetic conversations backed by a separate in-memory store and a fake TMS
+writer. Customer replies and successful actions can be explored, but no real
+shipment data, customer contact, or TMS write is involved. Public account
+signup is intentionally not provided: the pilot has no tenant-isolated
+operator identity, email verification, or account recovery system.
 
 ## Architecture
 
@@ -55,7 +64,7 @@ TMS write outbox.
 
 | Path | Purpose |
 | --- | --- |
-| `api.py`, `workflow.py` | FastAPI routes and confirmation-first conversation state machine |
+| `api.py`, `workflow.py`, `demo.py` | FastAPI routes, confirmation-first workflow, and isolated synthetic demo runtime |
 | `tms_client.py`, `integrations.py` | TMS HTTP client, retries, rate limiting, pagination, and NDR polling |
 | `schema.py`, `address_parser.py`, `pii_guard.py` | Input models, address parsing, and PII safeguards |
 | `outbox.py`, `credential_protection.py`, `chat_security.py` | Idempotent write processing, encrypted TMS credentials, and signed chat links |
@@ -63,7 +72,7 @@ TMS write outbox.
 | `ops_frontend/` | Reflex-based Ops console |
 | `ndr_poller.py`, `reminder_worker.py` | Scheduled Container Apps job entry points |
 | `eval_runner.py` | Offline replay of the labeled customer-conversation corpus |
-| `tests/` | Unit and API integration tests |
+| `tests/`, `e2e/` | Unit/API integration tests and Playwright browser journeys |
 | `infra/`, `deploy.ps1` | Azure Bicep templates and deployment script |
 | `docs/` | Discovery, API, TMS contract, safety, and deployment details |
 
@@ -82,6 +91,7 @@ In a PowerShell terminal, configure local-only credentials and start the API:
 ```powershell
 $env:DATABASE_URL = "sqlite:///./dellivery_dev.sqlite3"
 $env:ENABLE_EVAL_ENDPOINTS = "true"
+$env:ENABLE_DEMO_MODE = "true"
 $env:OPS_USERNAME = "pilot-ops"
 $env:OPS_PASSWORD = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
 "Local Ops password (copy it for the second terminal): $env:OPS_PASSWORD"
@@ -107,6 +117,10 @@ python -m reflex run --env dev --backend-host 127.0.0.1 --frontend-port 3000
 Open `http://localhost:3000` and sign in with the local Ops username/password.
 `/healthz` checks API process availability; it does not verify database
 readiness or TMS connectivity.
+
+With `ENABLE_DEMO_MODE=true`, open `http://localhost:8000/demo` to explore
+synthetic customer journeys without signing in. Demo conversations are stored
+only in an isolated in-memory database and all TMS writes are simulated.
 
 For the evaluation routes, create a sandbox tenant key and a test NDR using the
 [TMS sandbox API](https://d2fx6o52qv8n2b.cloudfront.net/). Then call:
@@ -138,6 +152,20 @@ Run the complete test suite:
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+The browser journeys use Playwright and a local in-memory demo server:
+
+```powershell
+npm ci
+npx playwright install chromium
+npm run test:e2e
+```
+
+The browser tests cover the public demo list and chat link, a confirmed
+simulated outcome, and safe rendering of customer-entered text. CI installs
+Chromium and runs these tests alongside the Python suite. This adds a small
+Node test dependency and browser download, but no browser-testing service or
+Docker dependency.
 
 Replay the locally supplied 300-conversation corpus, when available:
 

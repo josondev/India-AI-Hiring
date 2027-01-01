@@ -346,6 +346,11 @@ def login_view() -> rx.Component:
                 rx.vstack(
                     rx.heading("Dellivery Ops", size="7"),
                     rx.text("Sign in to manage delivery conversations."),
+                    rx.link(
+                        "Try the interactive demo — no signup required",
+                        href=_api_url() + "/demo",
+                        is_external=True,
+                    ),
                     rx.input(
                         name="username",
                         placeholder="Username",

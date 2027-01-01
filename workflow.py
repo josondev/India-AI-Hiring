@@ -1142,6 +1142,28 @@ class WorkflowStore:
                 .values(updated_at=now, version=int(row["version"]) + 1)
             )
 
+    def add_agent_message(self, conversation_id: str, text: str) -> None:
+        if not text.strip():
+            raise ValueError("agent message cannot be empty")
+        now = _utcnow()
+        with self.engine.begin() as connection:
+            exists = connection.execute(
+                select(self._conversations.c.id).where(
+                    self._conversations.c.id == conversation_id
+                ).limit(1)
+            ).first()
+            if not exists:
+                raise KeyError("conversation not found")
+            connection.execute(
+                insert(self._messages).values(
+                    id=str(uuid.uuid4()),
+                    conversation_id=conversation_id,
+                    direction="agent",
+                    text=text,
+                    created_at=now,
+                )
+            )
+
     def send_due_reminders(self, *, now: datetime | None = None, limit: int = 100) -> int:
         if not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
