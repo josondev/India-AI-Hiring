@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 import os
 import hmac
 import secrets
@@ -10,7 +13,8 @@ import time
 from typing import Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field, SecretStr
@@ -42,6 +46,7 @@ from web_pages import (
 
 
 _ops_basic = HTTPBasic(auto_error=False)
+logger = logging.getLogger(__name__)
 
 
 class EvalStartRequest(BaseModel):
@@ -370,6 +375,108 @@ def create_app(
             except RuntimeError as error:
                 raise HTTPException(status_code=409, detail=str(error)) from error
             return {"messages": messages}
+
+        @app.post(
+            "/api/demo/conversations/{conversation_id}/messages/stream"
+        )
+        async def demo_customer_message_stream(
+            request: Request,
+            conversation_id: str,
+            body: EvalMessageRequest,
+        ):
+            demo_runtime, _session_id, _new_session = get_demo_session(request)
+            try:
+                demo_runtime.get_conversation(conversation_id)
+            except KeyError as error:
+                raise HTTPException(
+                    status_code=404, detail="Demo conversation not found"
+                ) from error
+
+            loop = asyncio.get_running_loop()
+            events: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+
+            def emit(event: dict[str, object]) -> None:
+                loop.call_soon_threadsafe(events.put_nowait, event)
+
+            def stream_callback(event_type: str, text: str) -> None:
+                emit({"type": event_type, "text": text})
+
+            async def process_message() -> None:
+                try:
+                    messages = await asyncio.to_thread(
+                        demo_runtime.handle_message,
+                        conversation_id,
+                        body.text,
+                        stream_callback=stream_callback,
+                    )
+                    emit({"type": "complete", "messages": messages})
+                except LiveReplyUnavailable as error:
+                    emit(
+                        {
+                            "type": "error",
+                            "message": str(error),
+                            "action_completed": error.action_completed,
+                            "retryable": True,
+                        }
+                    )
+                except RuntimeError as error:
+                    emit(
+                        {
+                            "type": "error",
+                            "message": str(error),
+                            "action_completed": False,
+                            "retryable": True,
+                        }
+                    )
+                except Exception as error:
+                    logger.exception(
+                        "Demo message stream failed (%s)", type(error).__name__
+                    )
+                    emit(
+                        {
+                            "type": "error",
+                            "message": "The demo could not complete this message. Please try again.",
+                            "action_completed": False,
+                            "retryable": True,
+                        }
+                    )
+                finally:
+                    emit({"type": "end"})
+
+            async def stream_events():
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {"type": "customer", "text": body.text},
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    + "\n\n"
+                )
+                processing = asyncio.create_task(process_message())
+                while True:
+                    event = await events.get()
+                    yield (
+                        "data: "
+                        + json.dumps(
+                            jsonable_encoder(event),
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        )
+                        + "\n\n"
+                    )
+                    if event["type"] == "end":
+                        await processing
+                        break
+
+            return StreamingResponse(
+                stream_events(),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache, no-transform",
+                    "X-Accel-Buffering": "no",
+                },
+            )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(

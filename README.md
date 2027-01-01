@@ -28,9 +28,10 @@ shipment timelines, and gives operators a console for review and takeover.
 Workflow decisions and allowed actions remain deterministic. The public demo
 requires `GROQ_API_KEY` and uses Groq to generate live, contextual replies from
 the recent conversation and the workflow's approved response; it does not
-choose actions. Demo AI failures return an explicit retryable error instead of
-a canned answer. Customer text and known PII are masked before the prompt is
-sent to Groq. The customer chat is a web page, not
+choose actions. It defaults to Groq's `openai/gpt-oss-120b` model and streams
+reply tokens into the chat in order. Demo AI failures return an explicit
+retryable error instead of a canned answer. Customer text and known PII are
+masked before the prompt is sent to Groq. The customer chat is a web page, not
 WhatsApp/SMS/Telegram. An operator must share its signed link through an
 external channel. The scheduled reminder is recorded in the conversation
 store; it is not sent to a customer. “Contacted” and “rescued” are not measured

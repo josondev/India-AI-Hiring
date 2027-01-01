@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +24,7 @@ class FakeLivePhraser(LlmPhraser):
         reason_code,
         history,
         current_customer_message,
+        on_token=None,
     ):
         self.calls.append(
             {
@@ -36,7 +38,12 @@ class FakeLivePhraser(LlmPhraser):
         )
         if self.fail_on_call == len(self.calls):
             raise LiveReplyUnavailable("Test-only live model failure")
-        return f"Live AI response based on your message and chat history. {approved_reply}"
+        reply = f"Live AI response based on your message and chat history. {approved_reply}"
+        if on_token is not None:
+            for token in (reply[:18], reply[18:47], reply[47:]):
+                if token:
+                    on_token(token)
+        return reply
 
 
 class PublicDemoTests(unittest.TestCase):
@@ -141,6 +148,43 @@ class PublicDemoTests(unittest.TestCase):
         self.assertTrue(self.phraser.calls[-1]["history"])
         self.assertEqual(self.phraser.calls[-1]["current_customer_message"], "")
         self.assertEqual(self.tms_clients, [])
+
+    def test_demo_message_stream_preserves_order_and_streams_reply_tokens(self):
+        conversations = self.client.get(
+            "/api/demo/conversations"
+        ).json()["conversations"]
+        conversation = next(
+            item
+            for item in conversations
+            if item["reason_code"] == "CUSTOMER_NOT_REACHABLE"
+        )
+
+        response = self.client.post(
+            f"/api/demo/conversations/{conversation['id']}/messages/stream",
+            json={"text": "yes please, go ahead"},
+        )
+
+        events = [
+            json.loads(line[6:])
+            for line in response.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        event_types = [event["type"] for event in events]
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "text/event-stream; charset=utf-8")
+        self.assertEqual(event_types[0], "customer")
+        self.assertLess(event_types.index("assistant_start"), event_types.index("assistant_token"))
+        self.assertLess(event_types.index("assistant_token"), event_types.index("assistant_end"))
+        self.assertLess(event_types.index("assistant_end"), event_types.index("complete"))
+        self.assertEqual(event_types[-1], "end")
+        streamed_text = "".join(
+            event["text"] for event in events if event["type"] == "assistant_token"
+        )
+        completed_messages = next(
+            event["messages"] for event in events if event["type"] == "complete"
+        )
+        self.assertEqual(completed_messages[0]["direction"], "customer")
+        self.assertEqual(completed_messages[-1]["text"], streamed_text)
 
     def test_demo_masks_pii_and_isolates_each_visitor_session(self):
         conversations = self.client.get(

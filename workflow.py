@@ -722,14 +722,16 @@ class WorkflowStore:
                     created_at=now,
                 )
             )
+            reply_created_at = now
             for reply in replies:
+                reply_created_at += timedelta(milliseconds=5)
                 connection.execute(
                     insert(self._messages).values(
                         id=str(uuid.uuid4()),
                         conversation_id=conversation_id,
                         direction="agent",
                         text=reply,
-                        created_at=now,
+                        created_at=reply_created_at,
                     )
                 )
             for event_name, details in events:
@@ -869,7 +871,7 @@ class WorkflowStore:
                     conversation_id=conversation_id,
                     direction="agent",
                     text=acknowledgement,
-                    created_at=now,
+                    created_at=now + timedelta(milliseconds=5),
                 )
             )
             self._add_timeline(
@@ -1610,6 +1612,7 @@ class ConversationAgent:
         address_parser: AddressParser | None = None,
         llm_phraser: Any | None = None,
         require_live_llm: bool = False,
+        on_llm_stream: Callable[[str, str], None] | None = None,
     ) -> None:
         self.store = store
         self.tms_client = tms_client
@@ -1617,6 +1620,7 @@ class ConversationAgent:
         self.address_parser = address_parser or AddressParser()
         self._phraser = llm_phraser  # LlmPhraser instance or None
         self._require_live_llm = require_live_llm
+        self._on_llm_stream = on_llm_stream
         self._pii_masker = PiiMasker()
 
     # ------------------------------------------------------------------
@@ -1678,14 +1682,31 @@ class ConversationAgent:
                 reply,
                 sensitive_values=sensitive_values,
             )
-            return self._phraser.respond_contextually(
-                masked_reply,
-                conversation.language,
-                conversation_state=conversation.state,
-                reason_code=conversation.reason_code,
-                history=history,
-                current_customer_message=masked_customer_text,
-            )
+            stream_callback = self._on_llm_stream
+            if stream_callback is not None:
+                stream_callback("assistant_start", "")
+            try:
+                stream_arguments: dict[str, Callable[[str], None]] = {}
+                if stream_callback is not None:
+                    stream_arguments["on_token"] = lambda token: stream_callback(
+                        "assistant_token", token
+                    )
+                result = self._phraser.respond_contextually(
+                    masked_reply,
+                    conversation.language,
+                    conversation_state=conversation.state,
+                    reason_code=conversation.reason_code,
+                    history=history,
+                    current_customer_message=masked_customer_text,
+                    **stream_arguments,
+                )
+            except LiveReplyUnavailable:
+                if stream_callback is not None:
+                    stream_callback("assistant_failed", "")
+                raise
+            if stream_callback is not None:
+                stream_callback("assistant_end", result)
+            return result
         if self._phraser is None or not self._phraser.enabled:
             return reply
         masked: str | None = None

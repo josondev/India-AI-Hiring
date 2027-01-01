@@ -13,8 +13,13 @@ test("visitor confirms a refusal resolution and sees simulated completion", asyn
   await chat.getByRole("textbox", { name: "Your message" }).fill("YES");
   await chat.getByRole("button", { name: "Send" }).click();
 
+  await expect(log.locator(".agent").last()).toHaveText("Live test response");
   await expect(log).toContainText("Live test response");
   await expect(log).toContainText("simulated update");
+  const messages = await log.locator(".message").allTextContents();
+  expect(messages.findIndex((message) => message === "YES")).toBeLessThan(
+    messages.findIndex((message) => message.includes("Live test response")),
+  );
   await expect(chat.getByRole("status")).toContainText(
     "no real delivery-system write was made",
   );

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from llm_phraser import LiveReplyUnavailable
 from outbox import OutboxWorker
@@ -55,6 +55,7 @@ class DemoRuntime:
     def __init__(self, *, llm_phraser: Any | None) -> None:
         self.store = WorkflowStore("sqlite://")
         self.tms = DemoTmsClient()
+        self.llm_phraser = llm_phraser
         self.seed_agent = ConversationAgent(self.store, self.tms)
         self.agent = ConversationAgent(
             self.store,
@@ -115,10 +116,25 @@ class DemoRuntime:
             "timeline": self.store.timeline(conversation_id),
         }
 
-    def handle_message(self, conversation_id: str, text: str) -> list[dict[str, str]]:
+    def handle_message(
+        self,
+        conversation_id: str,
+        text: str,
+        *,
+        stream_callback: Callable[[str, str], None] | None = None,
+    ) -> list[dict[str, str]]:
         conversation = self.store.get_conversation(conversation_id)
         before = len(self.store.messages(conversation_id))
-        turn = self.agent.handle_message(conversation_id, text)
+        agent = self.agent
+        if stream_callback is not None:
+            agent = ConversationAgent(
+                self.store,
+                self.tms,
+                llm_phraser=self.llm_phraser,
+                require_live_llm=True,
+                on_llm_stream=stream_callback,
+            )
+        turn = agent.handle_message(conversation_id, text)
         if turn.retryable:
             raise RuntimeError("Demo conversation changed; please retry.")
         if turn.action_queued:
@@ -127,7 +143,7 @@ class DemoRuntime:
                 raise RuntimeError("The simulated demo action did not complete.")
             if not turn.opted_out:
                 try:
-                    completion = self.agent.reply_from_policy(
+                    completion = agent.reply_from_policy(
                         conversation_id,
                         _DEMO_COMPLETION_POLICY[conversation.language],
                     )

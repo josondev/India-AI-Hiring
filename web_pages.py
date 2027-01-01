@@ -241,6 +241,8 @@ DEMO_CHAT_HTML = """<!doctype html>
   const status = document.getElementById("status");
   const input = document.getElementById("reply");
   const seen = new Set();
+  const pending = [];
+  let streamedBubble = null;
   function append(items) {
     for (const item of items) {
       const key = item.created_at + ":" + item.direction + ":" + item.text;
@@ -252,6 +254,26 @@ DEMO_CHAT_HTML = """<!doctype html>
       seen.add(key);
     }
     messages.scrollTop = messages.scrollHeight;
+  }
+  function addPending(text, direction) {
+    const bubble = document.createElement("div");
+    bubble.className = "message " + direction;
+    bubble.textContent = text;
+    messages.appendChild(bubble);
+    pending.push(bubble);
+    messages.scrollTop = messages.scrollHeight;
+    return bubble;
+  }
+  function removePending(bubble) {
+    if (!bubble) return;
+    bubble.remove();
+    const index = pending.indexOf(bubble);
+    if (index !== -1) pending.splice(index, 1);
+  }
+  function clearPending() {
+    for (const bubble of pending) bubble.remove();
+    pending.length = 0;
+    streamedBubble = null;
   }
   async function load() {
     const response = await fetch("/api/demo/conversations/" + encodeURIComponent(id));
@@ -265,25 +287,74 @@ DEMO_CHAT_HTML = """<!doctype html>
     const text = input.value.trim();
     if (!text) return;
     let completedWithoutLiveConfirmation = false;
+    let finished = false;
+    clearPending();
     input.disabled = true;
     status.textContent = "Generating a live AI reply…";
+    addPending(text, "customer");
     try {
-      const response = await fetch("/api/demo/conversations/" + encodeURIComponent(id) + "/messages", {
+      const response = await fetch("/api/demo/conversations/" + encodeURIComponent(id) + "/messages/stream", {
         method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text})
       });
-      const data = await response.json();
-      if (!response.ok && data.action_completed) {
-        input.value = "";
-        completedWithoutLiveConfirmation = true;
-        await load();
-        status.textContent = "The simulated action completed, but a live AI confirmation could not be generated. No real delivery system was changed.";
-        return;
+      const handleEvent = async item => {
+        if (item.type === "assistant_start") {
+          streamedBubble = addPending("", "agent");
+        } else if (item.type === "assistant_token" && streamedBubble) {
+          streamedBubble.textContent += item.text;
+          messages.scrollTop = messages.scrollHeight;
+        } else if (item.type === "assistant_end" && streamedBubble) {
+          streamedBubble.textContent = item.text;
+          streamedBubble = null;
+        } else if (item.type === "assistant_failed") {
+          removePending(streamedBubble);
+          streamedBubble = null;
+        } else if (item.type === "complete") {
+          clearPending();
+          append(item.messages);
+          input.value = "";
+          status.textContent = "Demo only — no real delivery-system write was made.";
+          finished = true;
+        } else if (item.type === "error") {
+          if (item.action_completed) {
+            clearPending();
+            input.value = "";
+            completedWithoutLiveConfirmation = true;
+            await load();
+            status.textContent = "The simulated action completed, but a live AI confirmation could not be generated. No real delivery system was changed.";
+          } else {
+            removePending(streamedBubble);
+            streamedBubble = null;
+            status.textContent = item.message;
+          }
+          finished = true;
+        }
+      };
+      if (!response.ok || !response.body) {
+        clearPending();
+        const data = await response.json();
+        throw new Error(data.detail || data.message || "Demo reply could not be sent.");
       }
-      if (!response.ok) throw new Error(data.message || data.detail || "Demo reply could not be sent.");
-      append([{direction:"customer",text,created_at:new Date().toISOString()}, ...data.messages]);
-      input.value = "";
-      status.textContent = "Demo only — no real delivery-system write was made.";
-    } catch (error) { status.textContent = error.message; }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const {value, done} = await reader.read();
+        buffer += decoder.decode(value, {stream:!done});
+        let boundary;
+        while ((boundary = buffer.indexOf("\\n\\n")) !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const dataLine = frame.split("\\n").find(line => line.startsWith("data:"));
+          if (dataLine) await handleEvent(JSON.parse(dataLine.slice(5).trim()));
+        }
+        if (done) break;
+      }
+      if (!finished) throw new Error("The live reply stream ended before completion.");
+    } catch (error) {
+      removePending(streamedBubble);
+      streamedBubble = null;
+      status.textContent = error.message;
+    }
     finally {
       if (!completedWithoutLiveConfirmation) {
         input.disabled = false;
