@@ -143,7 +143,7 @@ DEMO_CONSOLE_HTML = """<!doctype html>
 <main>
   <header><h1>Dellivery NDR Rescue demo</h1><a href="/" class="button">Operator sign in</a></header>
   <p>Explore sample delivery conversations in English, Hindi, Hinglish, and Tamil.</p>
-  <div class="notice"><strong>Isolated demo:</strong> these are synthetic shipments. Replies and TMS actions are simulated in temporary memory. No signup, customer contact, or real TMS write is involved.</div>
+  <div class="notice"><strong>Live AI demo:</strong> replies are generated in real time using this session's conversation history. Each visitor gets a private temporary session. Shipment profiles are synthetic and all TMS actions are simulated; no real delivery system or customer is contacted. Customer messages are PII-masked before AI processing, but do not enter real personal or shipment data.</div>
   <div class="layout">
     <section><h2>Sample conversations</h2><div id="conversations" aria-label="Sample conversations"></div></section>
     <section><h2>Conversation preview</h2><div id="detail">Choose a sample to inspect its messages and open its customer chat.</div><p id="status" role="status"></p></section>
@@ -229,7 +229,7 @@ DEMO_CHAT_HTML = """<!doctype html>
 <body>
 <main>
   <h1>Customer chat preview</h1>
-  <p class="notice">Synthetic demo only. Your replies stay in temporary demo memory and all delivery actions are simulated.</p>
+  <p class="notice">Live AI responses use this conversation's recent context. Your session is private and temporary. Shipment data and TMS actions are simulated; no real delivery system or customer is contacted. Messages are PII-masked before AI processing, but do not enter real personal or shipment data.</p>
   <div id="messages" role="log" aria-live="polite"></div>
   <p id="status" role="status"></p>
   <form id="reply-form"><input id="reply" aria-label="Your message" maxlength="4000" autocomplete="off" required><button type="submit">Send</button></form>
@@ -264,19 +264,32 @@ DEMO_CHAT_HTML = """<!doctype html>
     event.preventDefault();
     const text = input.value.trim();
     if (!text) return;
+    let completedWithoutLiveConfirmation = false;
     input.disabled = true;
-    status.textContent = "Sending demo reply…";
+    status.textContent = "Generating a live AI reply…";
     try {
       const response = await fetch("/api/demo/conversations/" + encodeURIComponent(id) + "/messages", {
         method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text})
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Demo reply could not be sent.");
+      if (!response.ok && data.action_completed) {
+        input.value = "";
+        completedWithoutLiveConfirmation = true;
+        await load();
+        status.textContent = "The simulated action completed, but a live AI confirmation could not be generated. No real delivery system was changed.";
+        return;
+      }
+      if (!response.ok) throw new Error(data.message || data.detail || "Demo reply could not be sent.");
       append([{direction:"customer",text,created_at:new Date().toISOString()}, ...data.messages]);
       input.value = "";
       status.textContent = "Demo only — no real delivery-system write was made.";
     } catch (error) { status.textContent = error.message; }
-    finally { input.disabled = false; input.focus(); }
+    finally {
+      if (!completedWithoutLiveConfirmation) {
+        input.disabled = false;
+        input.focus();
+      }
+    }
   });
   load().catch(error => { status.textContent = error.message; input.disabled = true; });
 })();

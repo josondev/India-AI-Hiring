@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import os
 import hmac
+import secrets
+import threading
+import time
 from typing import Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -15,7 +18,7 @@ from pydantic import BaseModel, Field, SecretStr
 from chat_security import ChatTokenSigner
 from credential_protection import TmsKeyProtector
 from demo import DemoRuntime
-from llm_phraser import LlmPhraser
+from llm_phraser import LiveReplyUnavailable, LlmPhraser
 from outbox import OutboxWorker
 from rate_limiter import DatabaseSlidingWindowRateLimiter
 from tms_client import (
@@ -206,25 +209,90 @@ def create_app(
     app = FastAPI(title="Dellivery NDR Rescue", docs_url=None, redoc_url=None)
     app.state.workflow_store = workflow_store
     app.state.eval_enabled = enabled
-    demo_runtime = DemoRuntime() if (
+    demo_mode_enabled = (
         _demo_enabled() if demo_enabled is None else demo_enabled
-    ) else None
-    app.state.demo_runtime = demo_runtime
+    )
+    demo_sessions: dict[str, tuple[DemoRuntime, float]] = {}
+    demo_sessions_lock = threading.RLock()
+    app.state.demo_sessions = demo_sessions
 
     @app.get("/healthz")
     def health():
         return {"status": "ok"}
 
-    if demo_runtime is not None:
+    def get_demo_session(
+        request: Request,
+        *,
+        create_if_missing: bool = False,
+    ) -> tuple[DemoRuntime, str, bool]:
+        if not demo_mode_enabled:
+            raise HTTPException(status_code=404, detail="Demo is not enabled")
+        session_id = request.cookies.get("demo_session")
+        now = time.monotonic()
+        with demo_sessions_lock:
+            expired = [
+                key
+                for key, (_runtime, last_access) in demo_sessions.items()
+                if now - last_access > 1800
+            ]
+            for key in expired:
+                demo_sessions.pop(key)[0].close()
+
+            if session_id in demo_sessions:
+                runtime, _ = demo_sessions[session_id]
+                demo_sessions[session_id] = (runtime, now)
+                return runtime, session_id, False
+            if not create_if_missing:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Demo session expired. Reload the demo to start a new one.",
+                )
+
+            if len(demo_sessions) >= 100:
+                oldest_id = min(
+                    demo_sessions,
+                    key=lambda key: demo_sessions[key][1],
+                )
+                demo_sessions.pop(oldest_id)[0].close()
+
+            session_id = secrets.token_urlsafe(32)
+            runtime = DemoRuntime(llm_phraser=phraser)
+            demo_sessions[session_id] = (runtime, now)
+            return runtime, session_id, True
+
+    @app.on_event("shutdown")
+    def close_demo_sessions() -> None:
+        with demo_sessions_lock:
+            for runtime, _last_access in demo_sessions.values():
+                runtime.close()
+            demo_sessions.clear()
+
+    if demo_mode_enabled:
         @app.get("/demo", response_class=HTMLResponse)
-        def demo_console():
-            return HTMLResponse(
+        def demo_console(request: Request):
+            _runtime, session_id, new_session = get_demo_session(
+                request,
+                create_if_missing=True,
+            )
+            response = HTMLResponse(
                 DEMO_CONSOLE_HTML,
                 headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
             )
+            if new_session:
+                response.set_cookie(
+                    "demo_session",
+                    session_id,
+                    max_age=1800,
+                    httponly=True,
+                    secure=request.url.scheme == "https",
+                    samesite="lax",
+                    path="/",
+                )
+            return response
 
         @app.get("/demo/chat/{conversation_id}", response_class=HTMLResponse)
-        def demo_customer_chat(conversation_id: str):
+        def demo_customer_chat(request: Request, conversation_id: str):
+            demo_runtime, _session_id, _new_session = get_demo_session(request)
             try:
                 demo_runtime.get_conversation(conversation_id)
             except KeyError as error:
@@ -237,11 +305,13 @@ def create_app(
             )
 
         @app.get("/api/demo/conversations")
-        def demo_conversations():
+        def demo_conversations(request: Request):
+            demo_runtime, _session_id, _new_session = get_demo_session(request)
             return {"conversations": demo_runtime.list_conversations()}
 
         @app.get("/api/demo/conversations/{conversation_id}")
-        def demo_conversation(conversation_id: str):
+        def demo_conversation(request: Request, conversation_id: str):
+            demo_runtime, _session_id, _new_session = get_demo_session(request)
             try:
                 return demo_runtime.get_conversation(conversation_id)
             except KeyError as error:
@@ -251,14 +321,35 @@ def create_app(
 
         @app.post("/api/demo/conversations/{conversation_id}/messages")
         def demo_customer_message(
+            request: Request,
             conversation_id: str, body: EvalMessageRequest
         ):
+            demo_runtime, _session_id, _new_session = get_demo_session(request)
             try:
                 messages = demo_runtime.handle_message(conversation_id, body.text)
             except KeyError as error:
                 raise HTTPException(
                     status_code=404, detail="Demo conversation not found"
                 ) from error
+            except LiveReplyUnavailable as error:
+                action_completed = error.action_completed
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "error": "live_ai_unavailable",
+                        "message": (
+                            str(error)
+                            if action_completed
+                            else (
+                                "Live AI replies are temporarily unavailable. "
+                                "No canned response was sent; please try again shortly."
+                            )
+                        ),
+                        "retryable": True,
+                        "action_completed": action_completed,
+                    },
+                    headers={"Retry-After": "5"},
+                )
             except RuntimeError as error:
                 raise HTTPException(status_code=409, detail=str(error)) from error
             return {"messages": messages}

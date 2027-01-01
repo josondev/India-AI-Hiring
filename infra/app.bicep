@@ -53,6 +53,11 @@ var keyVaultSecrets = [
     keyVaultUrl: '${vaultUri}/secrets/reflex-secret-key'
     identity: appIdentityId
   }
+  {
+    name: 'groq-api-key'
+    keyVaultUrl: '${vaultUri}/secrets/groq-api-key'
+    identity: appIdentityId
+  }
 ]
 
 var sharedJobConfiguration = {
@@ -139,6 +144,10 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
             {
               name: 'ENABLE_DEMO_MODE'
               value: 'true'
+            }
+            {
+              name: 'GROQ_API_KEY'
+              secretRef: 'groq-api-key'
             }
           ]
           probes: [

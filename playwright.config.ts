@@ -20,8 +20,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "python -m uvicorn api:app --host 127.0.0.1 --port 8010",
-    url: `${baseURL}/demo`,
+    command: "python -m uvicorn tests.e2e_app:app --host 127.0.0.1 --port 8010",
+    url: `${baseURL}/healthz`,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
     env: {

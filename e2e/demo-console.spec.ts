@@ -5,7 +5,7 @@ test("visitor opens an isolated sample conversation and its customer chat", asyn
 }) => {
   await page.goto("/demo");
 
-  await expect(page.getByText("Isolated demo:")).toBeVisible();
+  await expect(page.getByText(/private temporary session/i)).toBeVisible();
   const sample = page.locator('[data-conversation-id]').filter({
     hasText: "DEMO-AWB-UNREACHABLE-EN",
   });

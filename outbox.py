@@ -166,6 +166,7 @@ class OutboxWorker:
         *,
         max_attempts: int = 4,
         retry_delay_seconds: float = 5.0,
+        emit_customer_completion_message: bool = True,
     ):
         if max_attempts < 1 or retry_delay_seconds < 0:
             raise ValueError("invalid outbox retry configuration")
@@ -173,6 +174,7 @@ class OutboxWorker:
         self.tms_client = tms_client
         self.max_attempts = max_attempts
         self.retry_delay_seconds = retry_delay_seconds
+        self.emit_customer_completion_message = emit_customer_completion_message
 
     def process_next(
         self, *, conversation_id: str | None = None, outbox_id: str | None = None
@@ -210,7 +212,11 @@ class OutboxWorker:
                 max_attempts=self.max_attempts,
                 error_code="invalid_outbox_action",
             )
-        return self.store.finish_outbox(record, succeeded=True)
+        return self.store.finish_outbox(
+            record,
+            succeeded=True,
+            emit_customer_completion_message=self.emit_customer_completion_message,
+        )
 
     def process_message(self, message: ServiceBusMessage) -> OutboxResult | None:
         """Process a queue delivery; duplicate/late IDs are harmless no-ops."""

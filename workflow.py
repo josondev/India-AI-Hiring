@@ -36,6 +36,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool, StaticPool
 
 from address_parser import AddressFields, AddressParser
+from llm_phraser import LiveReplyUnavailable
 from pii_guard import PiiMasker
 from schema import NdrEvent
 from tms_client import TmsClient, TmsClientError
@@ -1484,6 +1485,7 @@ class WorkflowStore:
         retry_delay_seconds: float = 0,
         max_attempts: int = 4,
         error_code: str | None = None,
+        emit_customer_completion_message: bool = True,
     ) -> OutboxResult:
         now = _utcnow()
         with self.engine.begin() as connection:
@@ -1542,15 +1544,16 @@ class WorkflowStore:
                 and not conversation["opted_out"]
                 and record.action_type != "opt_out"
             ):
-                connection.execute(
-                    insert(self._messages).values(
-                        id=str(uuid.uuid4()),
-                        conversation_id=record.conversation_id,
-                        direction="agent",
-                        text=action_completion_message(conversation["language"]),
-                        created_at=now,
+                if emit_customer_completion_message:
+                    connection.execute(
+                        insert(self._messages).values(
+                            id=str(uuid.uuid4()),
+                            conversation_id=record.conversation_id,
+                            direction="agent",
+                            text=action_completion_message(conversation["language"]),
+                            created_at=now,
+                        )
                     )
-                )
                 self._add_timeline(
                     connection,
                     record.conversation_id,
@@ -1606,17 +1609,18 @@ class ConversationAgent:
         clock: Callable[[], datetime] | None = None,
         address_parser: AddressParser | None = None,
         llm_phraser: Any | None = None,
+        require_live_llm: bool = False,
     ) -> None:
         self.store = store
         self.tms_client = tms_client
         self.clock = clock or (lambda: datetime.now(IST))
         self.address_parser = address_parser or AddressParser()
         self._phraser = llm_phraser  # LlmPhraser instance or None
+        self._require_live_llm = require_live_llm
         self._pii_masker = PiiMasker()
 
     # ------------------------------------------------------------------
-    # LLM helpers — both degrade silently to the raw template when the
-    # phraser is absent, disabled, or raises an exception.
+    # Legacy calls retain deterministic fallbacks; demo calls require live replies.
     # ------------------------------------------------------------------
 
     def _phrase(
@@ -1628,6 +1632,60 @@ class ConversationAgent:
         address_fields: "AddressFields | None" = None,
     ) -> str:
         """Return an LLM-rephrased version of *reply*, or *reply* unchanged."""
+        if self._require_live_llm:
+            if self._phraser is None or not self._phraser.enabled:
+                raise LiveReplyUnavailable("Live AI replies are not configured.")
+            address_data = conversation.state_data.get("address", {})
+            address_fields = address_fields or _address_from_state(
+                address_data if isinstance(address_data, Mapping) else {}
+            )
+            sensitive_values = address_fields.sensitive_values()
+            history = []
+            for message in self.store.messages(conversation.id)[-20:]:
+                content = self._pii_masker.mask(
+                    message["text"],
+                    sensitive_values=sensitive_values,
+                )
+                if (
+                    message["direction"] == "customer"
+                    and conversation.state == "awaiting_address"
+                    and not address_fields.complete
+                ):
+                    content = "[REDACTED_ADDRESS_MESSAGE]"
+                history.append(
+                    {
+                        "role": (
+                            "assistant"
+                            if message["direction"] in {"agent", "ops"}
+                            else "user"
+                        ),
+                        "content": content,
+                    }
+                )
+            masked_customer_text = (
+                self._pii_masker.mask_for_model(
+                    customer_text,
+                    address_fields=address_fields,
+                    address_expected=(
+                        conversation.state == "awaiting_address"
+                        and not address_fields.complete
+                    ),
+                )
+                if customer_text
+                else ""
+            )
+            masked_reply = self._pii_masker.mask(
+                reply,
+                sensitive_values=sensitive_values,
+            )
+            return self._phraser.respond_contextually(
+                masked_reply,
+                conversation.language,
+                conversation_state=conversation.state,
+                reason_code=conversation.reason_code,
+                history=history,
+                current_customer_message=masked_customer_text,
+            )
         if self._phraser is None or not self._phraser.enabled:
             return reply
         masked: str | None = None
@@ -1648,6 +1706,13 @@ class ConversationAgent:
         address_fields: "AddressFields | None" = None,
     ) -> str:
         """Return an LLM clarifying question for unmatched input, or *fallback_reply*."""
+        if self._require_live_llm:
+            return self._phrase(
+                fallback_reply,
+                conversation,
+                customer_text=customer_text,
+                address_fields=address_fields,
+            )
         if self._phraser is None or not self._phraser.enabled:
             return fallback_reply
         masked = self._pii_masker.mask_for_model(
@@ -1656,6 +1721,10 @@ class ConversationAgent:
             address_expected=False,
         )
         return self._phraser.clarify(masked, conversation.language, fallback_text=fallback_reply)
+
+    def reply_from_policy(self, conversation_id: str, approved_reply: str) -> str:
+        conversation = self.store.get_conversation(conversation_id)
+        return self._phrase(approved_reply, conversation)
 
     def start(
         self, ndr: NdrEvent, *, tms_key_ciphertext: str | None = None
@@ -1753,9 +1822,14 @@ class ConversationAgent:
         if conversation.opted_out:
             return AgentTurn(conversation_id=conversation_id, messages=(), opted_out=True)
         if conversation.status == ConversationStatus.ACTION_PENDING:
+            reply = self._phrase(
+                template["pending"],
+                conversation,
+                customer_text=text,
+            )
             return AgentTurn(
                 conversation_id=conversation_id,
-                messages=(template["pending"],),
+                messages=(reply,),
                 action_queued=True,
             )
         if conversation.status in {
@@ -1784,7 +1858,9 @@ class ConversationAgent:
             return AgentTurn(conversation_id, (reply,), handed_off=True)
 
         if _DISCOUNT.search(text):
-            reply = template["discount"]
+            reply = self._phrase(
+                template["discount"], conversation, customer_text=text
+            )
             self._save_turn(
                 conversation,
                 text,
@@ -1816,7 +1892,9 @@ class ConversationAgent:
                     template,
                 )
             if _is_no(text):
-                reply = template["redirect"]
+                reply = self._phrase(
+                    template["redirect"], conversation, customer_text=text
+                )
                 self._save_turn(
                     conversation,
                     text,
@@ -1880,18 +1958,23 @@ class ConversationAgent:
         payload: Mapping[str, Any],
         template: Mapping[str, str],
     ) -> AgentTurn:
+        pending_reply = self._phrase(
+            template["pending"],
+            conversation,
+            customer_text=customer_text,
+        )
         self._save_turn(
             conversation,
             customer_text,
             state="action_pending",
             status=ConversationStatus.ACTION_PENDING,
             state_data=conversation.state_data,
-            replies=(template["pending"],),
+            replies=(pending_reply,),
             action=(action_type, payload),
         )
         return AgentTurn(
             conversation.id,
-            (template["pending"],),
+            (pending_reply,),
             action_queued=True,
         )
 
@@ -2079,7 +2162,17 @@ class ConversationAgent:
             "payload": dict(payload),
         }
         reply = template[confirmation_key].format(**(format_values or {}))
-        reply = self._phrase(reply, conversation, customer_text=customer_text)
+        address_fields = (
+            _address_from_state(payload)
+            if action_type == "address"
+            else None
+        )
+        reply = self._phrase(
+            reply,
+            conversation,
+            customer_text=customer_text,
+            address_fields=address_fields,
+        )
         events = (event,) if event else ()
         self._save_turn(
             conversation,
@@ -2117,18 +2210,23 @@ class ConversationAgent:
             if action_type not in _CONFIRMATION_ACTIONS or not isinstance(payload, Mapping):
                 raise ValueError("invalid pending action state")
             data.pop("pending_action", None)
+            reply = self._phrase(
+                template["pending"],
+                conversation,
+                customer_text=text,
+            )
             self._save_turn(
                 conversation,
                 text,
                 state="action_pending",
                 status=ConversationStatus.ACTION_PENDING,
                 state_data=data,
-                replies=(template["pending"],),
+                replies=(reply,),
                 action=(str(action_type), payload),
             )
             return AgentTurn(
                 conversation.id,
-                (template["pending"],),
+                (reply,),
                 action_queued=True,
             )
         if _is_no(text):

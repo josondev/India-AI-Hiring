@@ -5,9 +5,18 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from llm_phraser import LiveReplyUnavailable
 from outbox import OutboxWorker
 from schema import Address, Customer, NdrEvent
-from workflow import ConversationAgent, WorkflowStore, action_completion_message
+from workflow import ConversationAgent, WorkflowStore
+
+
+_DEMO_COMPLETION_POLICY = {
+    "en": "The simulated update completed in this demo. No real delivery system was changed.",
+    "hi": "इस डेमो में सिम्युलेटेड अपडेट पूरा हुआ। किसी वास्तविक डिलीवरी सिस्टम में बदलाव नहीं किया गया।",
+    "hinglish": "Is demo mein simulated update complete ho gaya. Kisi real delivery system mein koi change nahi hua.",
+    "ta": "இந்த டெமோவில் உருவகப்படுத்தப்பட்ட புதுப்பிப்பு முடிந்தது. உண்மையான விநியோக அமைப்பில் எந்த மாற்றமும் செய்யப்படவில்லை.",
+}
 
 
 class DemoTmsClient:
@@ -43,11 +52,22 @@ class DemoTmsClient:
 class DemoRuntime:
     """Owns an in-memory store and fake TMS that cannot access real shipments."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, llm_phraser: Any | None) -> None:
         self.store = WorkflowStore("sqlite://")
         self.tms = DemoTmsClient()
-        self.agent = ConversationAgent(self.store, self.tms, llm_phraser=None)
-        self.worker = OutboxWorker(self.store, self.tms, retry_delay_seconds=0)
+        self.seed_agent = ConversationAgent(self.store, self.tms)
+        self.agent = ConversationAgent(
+            self.store,
+            self.tms,
+            llm_phraser=llm_phraser,
+            require_live_llm=True,
+        )
+        self.worker = OutboxWorker(
+            self.store,
+            self.tms,
+            retry_delay_seconds=0,
+            emit_customer_completion_message=False,
+        )
         self._seed()
 
     def _seed(self) -> None:
@@ -73,7 +93,7 @@ class DemoRuntime:
                 address=Address("Sample Road", "Pune", "411001"),
                 items=(),
             )
-            self.agent.start(event)
+            self.seed_agent.start(event)
 
     def list_conversations(self) -> list[dict[str, Any]]:
         return list(self.store.list_ops_conversations(limit=20))
@@ -96,6 +116,7 @@ class DemoRuntime:
         }
 
     def handle_message(self, conversation_id: str, text: str) -> list[dict[str, str]]:
+        conversation = self.store.get_conversation(conversation_id)
         before = len(self.store.messages(conversation_id))
         turn = self.agent.handle_message(conversation_id, text)
         if turn.retryable:
@@ -105,11 +126,18 @@ class DemoRuntime:
             if result is None or result.status != "succeeded":
                 raise RuntimeError("The simulated demo action did not complete.")
             if not turn.opted_out:
-                conversation = self.store.get_conversation(conversation_id)
-                self.store.add_agent_message(
-                    conversation_id,
-                    action_completion_message(conversation.language),
-                )
+                try:
+                    completion = self.agent.reply_from_policy(
+                        conversation_id,
+                        _DEMO_COMPLETION_POLICY[conversation.language],
+                    )
+                except LiveReplyUnavailable as error:
+                    raise LiveReplyUnavailable(
+                        "The simulated action completed, but a live AI confirmation "
+                        "could not be generated.",
+                        action_completed=True,
+                    ) from error
+                self.store.add_agent_message(conversation_id, completion)
         return list(self.store.messages(conversation_id)[before:])
 
     def close(self) -> None:
